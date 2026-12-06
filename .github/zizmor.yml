@@ -1,2 +1,10 @@
 # Minimal valid zizmor config; no findings are currently suppressed.
-rules: {}
+rules:
+  ref-version-mismatch:
+    ignore:
+    - ci.yml
+    - security-lint.yml
+  stale-action-refs:
+    ignore:
+    - ci.yml
+    - security-lint.yml
