@@ -5,11 +5,14 @@
 // clients (Claude Code, codex, goose, pi).
 //
 // The judge tool sends application state (object, string, or array) plus typed
-// questions (noul / choice / score) to the TypeSafe System One API in a
+// questions (noul / choice / score) to the selected judge provider in a
 // single request and returns the raw typed answers plus model/usage metadata.
 // Instructions and criteria values accept strings or arbitrary JSON structure
-// (EntryType); an optional model override is honored. Client disconnects abort
-// the in-flight request. Question specs are validated before any provider
+// (EntryType); an optional model override is honored per provider: the
+// cloudflare-workers-ai backend accepts only clef or clef-flash, while the
+// typesafe-api backend pins DEFAULT_MODEL, overridable via
+// TYPESAFE_DEFAULT_MODEL (read once at module load) and any caller model
+// override. Client disconnects abort the in-flight request. Question specs are validated before any provider
 // call, and {state, questions} payloads exceeding 256 KiB are rejected, both
 // via the shared checks in providers/typesafe-api.mjs.
 // Retries and timeouts are owned by @typesafe-ai/sdk; default model
@@ -209,14 +212,14 @@ function buildServer() {
     { name, version },
     {
       instructions:
-        "Single 'judge' tool: sends application state plus typed questions (noul/choice/score) to the TypeSafe System One model in one request. See the judge tool description for the full contract and question example.",
+        "Single 'judge' tool: sends application state plus typed questions (noul/choice/score) to the selected judge provider in one request. See the judge tool description for the full contract, per-provider model values, and question examples.",
     },
   );
   server.registerTool(
     "judge",
     {
       description:
-        'Ask the TypeSafe System One model typed questions (noul/choice/score) about JSON application state in one fast request. Preview: optional images map of asset name to local PNG/JPEG file path (256-1568 px, max 16 MiB) enables image-backed noul/choice via <name> references in instructions (both providers; at most 4 images per request on cloudflare-workers-ai). Default model jev-1.14.0, overridable via TYPESAFE_DEFAULT_MODEL or model. Returns {answers, model, usage} or {fallback: true, error}.',
+        'Ask the judge provider typed questions (noul/choice/score) about JSON application state. Pass state as a JSON object or array, not a serialized string. Question specs: noul ({type: "noul", instructions: "Is this a defect?"}); choice ({type: "choice", instructions: "Which approach?", criteria: {option: "description"}}); score ({type: "score", instructions: "Rate the risk", criteria: ["low", "high"]}); instructions and criteria accept strings or arbitrary JSON. Optional images map of asset name to local PNG/JPEG file path (256-1568 px, max 16 MiB) enables image-backed noul/choice via <name> references in instructions (max 4 images per request on cloudflare-workers-ai). Model: on JUDGE_PROVIDER=cloudflare-workers-ai only clef or clef-flash (also @cf/cloudflare/<id>); other values rejected. On typesafe-api any model id, defaulting to jev-1.14.0 (overridable via TYPESAFE_DEFAULT_MODEL). Returns {answers, model, usage} or {fallback: true, error}.',
       inputSchema,
       outputSchema,
       annotations: {
