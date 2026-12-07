@@ -29,6 +29,14 @@ try {
   const judge = tools.result?.tools?.find((t) => t.name === "judge");
   if (!judge) fail("judge tool not advertised");
 
+  // Assert: description states the per-provider model contract and state shape.
+  const desc = typeof judge.description === "string" ? judge.description : "";
+  if (!desc.includes("clef-flash")) fail("description does not name clef-flash");
+  if (/Default model jev-1\.14\.0/.test(desc) || /TYPESAFE_DEFAULT_MODEL or model/.test(desc)) {
+    fail("description still states jev-1.14.0 or TYPESAFE_DEFAULT_MODEL as a default");
+  }
+  if (!desc.includes("JSON object or array")) fail("description does not advise object-or-array state");
+
   // Act: judge call without an API key must return a fallback envelope, not hang.
   const ok = await server.request("tools/call", {
     name: "judge",
