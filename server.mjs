@@ -219,7 +219,7 @@ function buildServer() {
     "judge",
     {
       description:
-        "Ask the configured decision model (Cloudflare Clef or TypeSafe System One) typed questions (noul yes/no, choice, score) about JSON application state in one request. Returns {answers, model, usage} or {fallback: true, error} and never blocks; pass state as an object or array, not a string.",
+        "Ask the configured decision model typed questions (noul yes/no, choice, score) about JSON application state in one request. Returns {answers, model, usage} or {fallback: true, error} and never blocks; pass state as an object or array, not a string.",
       inputSchema,
       outputSchema,
       annotations: {
