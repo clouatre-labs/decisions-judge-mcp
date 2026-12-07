@@ -636,6 +636,47 @@ async function runOfflineTypesafeTests() {
     }
     ok("validateQuestions: malformed score rejected, well-formed score returns null");
 
+    // Edge cases (issue #179): instructions and option-arity rejections,
+    // all before any provider request, all with the questions.<name>: prefix.
+    const instrMsg = validateQuestions({ q: { type: "choice", criteria: { a: "x", b: "y" } } });
+    if (
+      typeof instrMsg !== "string" ||
+      !instrMsg.startsWith('questions.q: choice question requires "instructions"') ||
+      !instrMsg.includes("instructions")
+    ) {
+      fail(`validateQuestions instruction-less choice: unexpected ${JSON.stringify(instrMsg)}`);
+    }
+    const scoreInstrMsg = validateQuestions({ q: { type: "score", criteria: ["low", "high"] } });
+    if (
+      typeof scoreInstrMsg !== "string" ||
+      !scoreInstrMsg.startsWith('questions.q: score question requires "instructions"')
+    ) {
+      fail(`validateQuestions instruction-less score: unexpected ${JSON.stringify(scoreInstrMsg)}`);
+    }
+    const oneOptionMsg = validateQuestions({
+      q: { type: "choice", instructions: "pick", criteria: { only: "x" } },
+    });
+    if (
+      typeof oneOptionMsg !== "string" ||
+      !oneOptionMsg.startsWith("questions.q: choice criteria requires at least 2 options")
+    ) {
+      fail(`validateQuestions single-option choice: unexpected ${JSON.stringify(oneOptionMsg)}`);
+    }
+    const bareNoulMsg = validateQuestions({ q: { type: "noul" } });
+    if (
+      typeof bareNoulMsg !== "string" ||
+      !bareNoulMsg.startsWith('questions.q: noul question requires "instructions" or "criteria"')
+    ) {
+      fail(`validateQuestions bare noul: unexpected ${JSON.stringify(bareNoulMsg)}`);
+    }
+    if (validateQuestions({ q: { type: "noul", instructions: "Is this a defect?" } }) !== null) {
+      fail("validateQuestions: noul with instructions only should return null");
+    }
+    if (validateQuestions({ q: { type: "noul", criteria: { true: "y", false: "n" } } }) !== null) {
+      fail("validateQuestions: noul with criteria only should return null");
+    }
+    ok("validateQuestions: instructions and option-arity rejections (issue #179)");
+
     // Edge cases (issue #142): validateImages rejections -- score over
     // images, box over images, and an image no noul/choice question
     // references. Each must throw a clear error before any request.
@@ -1027,10 +1068,11 @@ async function runStdioDefaultPathTest() {
   }
   ok(`array-questions hint: ${text8.slice(0, 200)}`);
 
-  // Issue #122 + #142: tools/list must succeed (no -32603) and stay
-  // under 4 KiB. The original 3 KiB target left only 44 bytes of
+  // Issue #122 + #142 + #179: tools/list must succeed (no -32603) and stay
+  // under 4.5 KiB. The original 3 KiB target left only 44 bytes of
   // headroom; the #142 images schema (asset name -> local file path)
-  // adds ~400 bytes of JSON schema, so the cap is 4096.
+  // added ~400 bytes, and the #179 required-type schema branch plus the
+  // #181 longer tool description added ~700, so the cap is 4608.
   const msg9 = await client.request("tools/list");
   if (msg9.error) {
     stdioFail(`tools/list failed: ${JSON.stringify(msg9.error).slice(0, 300)}`);
@@ -1040,10 +1082,10 @@ async function runStdioDefaultPathTest() {
   if (!msg9.result?.tools?.length) {
     stdioFail(`tools/list returned no tools: ${toolsJson.slice(0, 200)}`);
   }
-  if (bytes >= 4096) {
-    stdioFail(`tools/list payload too large: ${bytes} bytes (target < 4096)`);
+  if (bytes >= 4608) {
+    stdioFail(`tools/list payload too large: ${bytes} bytes (target < 4608)`);
   }
-  ok(`tools/list ok (${bytes} bytes, under 4096)`);
+  ok(`tools/list ok (${bytes} bytes, under 4608)`);
 
   const msg10 = await judge({
     state: {},
