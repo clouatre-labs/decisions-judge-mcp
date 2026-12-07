@@ -86,13 +86,32 @@ export function validateQuestionSpec(spec, name) {
   // request can be fixed in one round-trip. Aggregates only -- never echoes
   // spec content (instructions/criteria values) back to the caller.
   const hint = name ? `questions.${name}: ` : "";
+  const hasInstructions =
+    spec.instructions !== undefined &&
+    spec.instructions !== null &&
+    (typeof spec.instructions === "string"
+      ? spec.instructions.length > 0
+      : typeof spec.instructions === "object");
   if (spec.type === "choice") {
+    if (!hasInstructions) {
+      throw new Error(`${hint}choice question requires "instructions"; add instructions text naming the question`);
+    }
     if (!spec.criteria || Array.isArray(spec.criteria) || typeof spec.criteria !== "object") {
       throw new Error(`${hint}choice question requires "criteria" as an object of {option: description}; add criteria mapping each option name to a description`);
     }
+    if (Object.keys(spec.criteria).length < 2) {
+      throw new Error(`${hint}choice criteria requires at least 2 options; add more options to the criteria map`);
+    }
   } else if (spec.type === "score") {
+    if (!hasInstructions) {
+      throw new Error(`${hint}score question requires "instructions"; add instructions text naming the question`);
+    }
     if (!Array.isArray(spec.criteria) || spec.criteria.length < 2) {
       throw new Error(`${hint}score question requires "criteria" as an ordered array of at least two level descriptions; add criteria like ["low", "high"]`);
+    }
+  } else if (spec.type === "noul") {
+    if (!hasInstructions && !spec.criteria) {
+      throw new Error(`${hint}noul question requires "instructions" or "criteria"; add at least one`);
     }
   }
 }
