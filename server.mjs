@@ -83,7 +83,7 @@ const inputSchema = z.object({
   state: z
     .union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string()])
     .describe(
-      "Application state the questions judge.",
+      "Application state the questions judge, as a JSON object or array; not a serialized JSON string.",
     ),
   questions: questionsSchema.describe(
     'Map of name to question spec (type: noul|choice|score). Example: {is_bug: {type: "noul", instructions: "Is this a defect?"}}.',
@@ -100,7 +100,7 @@ const inputSchema = z.object({
     .min(1)
     .optional()
     .describe(
-      "Optional model override.",
+      "Optional model override: clef or clef-flash on cloudflare-workers-ai (other values rejected); any model id on typesafe-api, default jev-1.14.0 or TYPESAFE_DEFAULT_MODEL.",
     ),
   images: z
     .record(z.string().min(1), z.string().min(1))
@@ -212,14 +212,14 @@ function buildServer() {
     { name, version },
     {
       instructions:
-        "Single 'judge' tool: sends application state plus typed questions (noul/choice/score) to the selected judge provider in one request. See the judge tool description for the full contract, per-provider model values, and question examples.",
+        "Single 'judge' tool: sends application state plus typed questions (noul/choice/score) to the configured decision model in one request; never blocks. Question shapes and per-provider model values are in the tool's input schema.",
     },
   );
   server.registerTool(
     "judge",
     {
       description:
-        'Ask the judge provider typed questions (noul/choice/score) about JSON application state. Pass state as a JSON object or array, not a serialized string. Question specs: noul ({type: "noul", instructions: "Is this a defect?"}); choice ({type: "choice", instructions: "Which approach?", criteria: {option: "description"}}); score ({type: "score", instructions: "Rate the risk", criteria: ["low", "high"]}); instructions and criteria accept strings or arbitrary JSON. Optional images map of asset name to local PNG/JPEG file path (256-1568 px, max 16 MiB) enables image-backed noul/choice via <name> references in instructions (max 4 images per request on cloudflare-workers-ai). Model: on JUDGE_PROVIDER=cloudflare-workers-ai only clef or clef-flash (also @cf/cloudflare/<id>); other values rejected. On typesafe-api any model id, defaulting to jev-1.14.0 (overridable via TYPESAFE_DEFAULT_MODEL). Returns {answers, model, usage} or {fallback: true, error}.',
+        "Ask the configured decision model (Cloudflare Clef or TypeSafe System One) typed questions (noul yes/no, choice, score) about JSON application state in one request. Returns {answers, model, usage} or {fallback: true, error} and never blocks; pass state as an object or array, not a string.",
       inputSchema,
       outputSchema,
       annotations: {

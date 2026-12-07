@@ -29,13 +29,19 @@ try {
   const judge = tools.result?.tools?.find((t) => t.name === "judge");
   if (!judge) fail("judge tool not advertised");
 
-  // Assert: description states the per-provider model contract and state shape.
+  // Assert: the description stays short (MCP guidance: 1-2 sentences) and the
+  // per-provider model contract and state shape live in the field descriptions.
   const desc = typeof judge.description === "string" ? judge.description : "";
-  if (!desc.includes("clef-flash")) fail("description does not name clef-flash");
-  if (/Default model jev-1\.14\.0/.test(desc) || /TYPESAFE_DEFAULT_MODEL or model/.test(desc)) {
-    fail("description still states jev-1.14.0 or TYPESAFE_DEFAULT_MODEL as a default");
+  if (desc.length > 400) fail(`description is ${desc.length} chars; expected <= 400`);
+  if (/jev-1\.14\.0/.test(desc)) fail("description still names the typesafe-api default model");
+  const props = judge.inputSchema?.properties ?? {};
+  const modelDesc = String(props.model?.description ?? "");
+  if (!modelDesc.includes("clef-flash") || !modelDesc.includes("jev-1.14.0")) {
+    fail("model field description does not state the per-provider contract");
   }
-  if (!desc.includes("JSON object or array")) fail("description does not advise object-or-array state");
+  if (!String(props.state?.description ?? "").includes("object or array")) {
+    fail("state field description does not advise object-or-array state");
+  }
 
   // Act: judge call without an API key must return a fallback envelope, not hang.
   const ok = await server.request("tools/call", {
