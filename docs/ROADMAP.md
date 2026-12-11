@@ -30,6 +30,16 @@ grounded in the release history; upcoming direction reflects open issues.
   (`clef` | `clef-flash`), judge question schema exported as the
   `decisions-judge-mcp/schema` subpath for aptu.dev, and preview `images`
   accepted on both providers.
+- **v1.9.1 – v1.9.2** — Caller-facing schema fixes: required `type` and
+  `instructions` advertised in the judge input schema, tool description
+  trimmed to two sentences, and both judge providers named in the package
+  description.
+- **v1.9.3** — Observability and large-state era: deterministic
+  `max_tokens_exceeded` responses return a remedy-named fallback (#191),
+  schema descriptions preempt recurring caller mistakes (#193), per-request
+  diagnostics on stderr and via MCP logging (#192), and the opt-in
+  `TYPESAFE_LONG_CONTEXT` danger-zone flag unlocking the 262k-token context
+  on jev 1.13/1.14 (#194).
 
 ## Upcoming
 
@@ -38,6 +48,9 @@ grounded in the release history; upcoming direction reflects open issues.
   rubric results.
 - **Third judge provider** — evaluate the OpenAI Decisions API as an
   additional backend behind the same provider interface (#96).
+- **Clef-omni evaluation** — Cloudflare added Clef-omni (text/image/audio/
+  video, 2026-10); add it to the cloudflare provider allowlist only if
+  multimodal judging beyond images becomes a real need.
 - **Supply-chain hygiene** — keep the OpenSSF Best Practices badge
   current.
 - **Keep it small** — no new transports or surfaces planned; future work
