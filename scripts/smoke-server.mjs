@@ -36,11 +36,23 @@ try {
   if (/jev-1\.14\.0/.test(desc)) fail("description still names the typesafe-api default model");
   const props = judge.inputSchema?.properties ?? {};
   const modelDesc = String(props.model?.description ?? "");
-  if (!modelDesc.includes("clef-flash") || !modelDesc.includes("jev-1.14.0")) {
+  if (!modelDesc.includes("clef-flash")) {
     fail("model field description does not state the per-provider contract");
+  }
+  if (!modelDesc.includes(process.env.TYPESAFE_DEFAULT_MODEL || "jev-1.14.0")) {
+    fail("model field description does not name the resolved default model");
   }
   if (!String(props.state?.description ?? "").includes("object or array")) {
     fail("state field description does not advise object-or-array state");
+  }
+  // Issue #193: descriptions must preempt recurring caller mistakes.
+  const qDesc = String(props.questions?.description ?? "");
+  if (!qDesc.includes('"noul"') || !qDesc.includes("instructions") || !qDesc.includes("JSON string")) {
+    fail("questions field description lacks the question spec shape example");
+  }
+  const imgDesc = String(props.images?.description ?? "");
+  if (!imgDesc.includes("score questions cannot reference images") || !imgDesc.includes("<name>")) {
+    fail("images field description lacks the reference and score-exclusion rules");
   }
 
   // Act: judge call without an API key must return a fallback envelope, not hang.
