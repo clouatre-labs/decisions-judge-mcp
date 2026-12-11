@@ -10,11 +10,15 @@ export async function startServer({
   env = process.env,
   args = ["server.mjs"],
   timeoutMs = 10_000,
+  captureStderr = false,
+  collectNotifications = false,
 } = {}) {
   const child = spawn(process.execPath, args, {
-    stdio: ["pipe", "pipe", "inherit"],
+    stdio: ["pipe", "pipe", captureStderr ? "pipe" : "inherit"],
     env,
   });
+  const stderrLines = [];
+  const notifications = [];
   await new Promise((resolve, reject) => {
     child.once("spawn", resolve);
     child.once("error", reject);
@@ -54,6 +58,8 @@ export async function startServer({
       if (msg.id !== undefined && pending.has(msg.id)) {
         pending.get(msg.id).resolve(msg);
         pending.delete(msg.id);
+      } else if (collectNotifications && msg.id === undefined && msg.method) {
+        notifications.push(msg);
       }
     }
   });
@@ -88,5 +94,14 @@ export async function startServer({
     return exited;
   }
 
-  return { request, notify, child, close };
+  if (captureStderr) {
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      for (const line of chunk.split("\n")) {
+        if (line.trim()) stderrLines.push(line);
+      }
+    });
+  }
+
+  return { request, notify, child, close, stderrLines, notifications };
 }
