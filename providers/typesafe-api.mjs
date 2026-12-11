@@ -33,6 +33,13 @@ import { readFileSync, statSync } from "node:fs";
 // is deliberately no floor check on the env value.
 export const DEFAULT_MODEL = process.env.TYPESAFE_DEFAULT_MODEL || "jev-1.14.0";
 
+// Opt-in long-context danger-zone flag (read once at module load, same
+// pattern as TYPESAFE_DEFAULT_MODEL): when true/1, judge requests carry
+// TypeSafe-Danger-Zone-Long-Context: true, unlocking the 262k-token
+// context on jev 1.13/1.14 (docs.typesafe.ai/models.md). Typesafe-api
+// path only; unset or any other value sends no header.
+const LONG_CONTEXT = /^(true|1)$/i.test(process.env.TYPESAFE_LONG_CONTEXT ?? "");
+
 // Single lazily-created client for the process lifetime, relying on the SDK's
 // default retry policy (408/429/5xx with Retry-After respected). logLevel
 // "off" keeps stdout clean for stdio MCP framing.
@@ -308,9 +315,16 @@ export async function typesafeJudge({ state, questions, images, timeout_ms, mode
       [ctx?.signal, timeout_ms ? AbortSignal.timeout(timeout_ms) : undefined].filter(Boolean),
     ),
   };
-  if (imageNames.length > 0) {
-    // Required by the API for any request carrying image assets.
-    options.headers = { "TypeSafe-Danger-Zone-Images": "true" };
+  if (LONG_CONTEXT || imageNames.length > 0) {
+    options.headers = {};
+    if (LONG_CONTEXT) {
+      // Danger-zone opt-in: unlocks 262k-token context on jev 1.13/1.14.
+      options.headers["TypeSafe-Danger-Zone-Long-Context"] = "true";
+    }
+    if (imageNames.length > 0) {
+      // Required by the API for any request carrying image assets.
+      options.headers["TypeSafe-Danger-Zone-Images"] = "true";
+    }
   }
   try {
     const result = await getClient().systemOne(request, options);
