@@ -118,6 +118,7 @@ npx -y decisions-judge-mcp@1.3.0    # pinned, for supply-chain reproducibility
 - **`JUDGE_PROVIDER`** (default `typesafe-api`): provider selector, `typesafe-api` or `cloudflare-workers-ai`; read once at startup.
 - **`CLOUDFLARE_API_TOKEN`** / **`CLOUDFLARE_ACCOUNT_ID`** (only for `cloudflare-workers-ai`): a Cloudflare token with `Account -> Workers AI -> Edit` permission, and the 32-character hex Cloudflare account id.
 - **`TYPESAFE_DEFAULT_MODEL`** (optional, `typesafe-api` provider only): overrides the pinned default model (`jev-1.14.0`) when the caller passes no `model` input. A caller `model` input always wins over the env value. The Cloudflare provider's default is unaffected (it runs `@cf/cloudflare/clef`).
+- **`TYPESAFE_LONG_CONTEXT`** (optional, `typesafe-api` provider only): opt-in long-context flag. Set to `true` or `1` (read once at startup) to send the `TypeSafe-Danger-Zone-Long-Context: true` header on judge requests, unlocking the 262k-token context on `jev` 1.13/1.14 (per docs.typesafe.ai). Unset, or any other value, sends no header. This is a danger-zone flag: only enable it with a model that supports long context.
 
 Invalid `JUDGE_PROVIDER` values, or `cloudflare-workers-ai` selected with missing Cloudflare credentials, fail fast at startup (non-zero exit naming the offending variable).
 

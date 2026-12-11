@@ -840,6 +840,47 @@ function runEnvModelOverrideTest() {
   });
 }
 
+// Issue #194: TYPESAFE_LONG_CONTEXT=true/1 must send the
+// TypeSafe-Danger-Zone-Long-Context header; unset must send none. LONG_CONTEXT
+// is read at module load, so spawn a subprocess per case that sets the env
+// before importing the provider, stubs fetch, and asserts captured headers.
+function runLongContextHeaderTest() {
+  const childScript = (envValue) =>
+    [
+      "process.env.TYPESAFE_API_KEY = 'smoke';",
+      envValue === null ? "delete process.env.TYPESAFE_LONG_CONTEXT;" : `process.env.TYPESAFE_LONG_CONTEXT = '${envValue}';`,
+      "const m = await import(new URL('./providers/typesafe-api.mjs', 'file://' + process.cwd() + '/'));",
+      "let captured;",
+      "globalThis.fetch = async (url, init) => { const req = new Request(url, { ...init, duplex: 'half' }); captured = { headers: req.headers, body: await req.text() }; return new Response(JSON.stringify({ answers: {}, model: 'x', usage: {} }), { status: 200, headers: { 'content-type': 'application/json' } }); };",
+      "const out = await m.typesafeJudge({ state: {}, questions: { q: { instructions: 'Is this a defect?' } } });",
+      "if (out.structuredContent.fallback !== false) { console.error('unexpected fallback: ' + JSON.stringify(out.structuredContent)); process.exit(1); }",
+      `const got = captured.headers.get('typesafe-danger-zone-long-context'); ${envValue === null ? "if (got !== null) { console.error('LONG_CONTEXT=' + got); process.exit(1); }" : "if (got !== 'true') { console.error('LONG_CONTEXT=' + got); process.exit(1); }"}`,
+      "console.log('OK');",
+    ].join("\n");
+  const runCase = (label, envValue, wantHeader) =>
+    new Promise((resolve) => {
+      const child = spawn(
+        process.execPath,
+        ["--input-type=module", "-e", childScript(envValue)],
+        { stdio: ["ignore", "pipe", "pipe"], cwd: new URL("..", import.meta.url).pathname },
+      );
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (out += d));
+      const t = setTimeout(() => fail(`long context ${label}: subprocess timed out`), TIMEOUT_MS);
+      child.on("exit", (code) => {
+        clearTimeout(t);
+        if (code !== 0 || !out.includes("OK")) {
+          fail(`long context ${label}: exit ${code}, output ${out.slice(0, 300)}`);
+        }
+        ok(wantHeader ? "TYPESAFE_LONG_CONTEXT=true sends long-context header" : "TYPESAFE_LONG_CONTEXT unset sends no long-context header");
+        resolve();
+      });
+      child.on("error", (err) => fail(`long context ${label}: spawn failed: ${err.message}`));
+    });
+  return Promise.all([runCase("enabled", "true", true), runCase("disabled", null, false)]);
+}
+
 // Startup-failure assertions: spawn node server.mjs with a controlled env and
 // require a non-zero exit with the offending variable named on stderr.
 function runStartupFailureCase(label, envOverrides, expectPattern) {
@@ -1216,6 +1257,7 @@ async function runLiveImageSmokeTest() {
 await runOfflineCloudflareTests();
 await runOfflineTypesafeTests();
 await runEnvModelOverrideTest();
+await runLongContextHeaderTest();
 
 await runStartupFailureCase(
   "missing CLOUDFLARE_API_TOKEN",
