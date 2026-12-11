@@ -528,6 +528,46 @@ async function runOfflineTypesafeTests() {
       ok("typesafe non-retryable error returns generic fallback without retry");
     }
 
+    // Issue #191: a 400 max_tokens_exceeded body is deterministic (input
+    // bound) -- the judge returns the fallback envelope naming the remedy,
+    // with no retry (exactly one fetch call).
+    {
+      process.env.TYPESAFE_API_KEY = "big";
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        return json({ error: { type: "max_tokens_exceeded" } }, 400);
+      };
+      const result = await typesafeJudge({ ...judgeArgs });
+      const out = result.structuredContent;
+      if (result.isError !== true || out.fallback !== true) {
+        fail(`typesafe max_tokens_exceeded: expected isError fallback, got ${JSON.stringify(result)}`);
+      }
+      if (
+        out.error !==
+        "400 max_tokens_exceeded: state or questions exceed the model context; reduce state size or question count (long-context support: TYPESAFE_LONG_CONTEXT)"
+      ) {
+        fail(`typesafe max_tokens_exceeded: unexpected error ${JSON.stringify(out.error)}`);
+      }
+      if (calls !== 1) fail(`typesafe max_tokens_exceeded: expected 1 call, got ${calls}`);
+      ok("typesafe max_tokens_exceeded falls back with remedy-named error");
+    }
+
+    // Edge case (issue #191): other 400 bodies keep the raw passthrough via
+    // fallbackFrom -- no remedy substitution.
+    {
+      process.env.TYPESAFE_API_KEY = "badreq";
+      globalThis.fetch = async () => json({ message: "invalid something else" }, 400);
+      const out = (await typesafeJudge({ ...judgeArgs })).structuredContent;
+      if (out.fallback !== true || !out.error?.includes("invalid something else")) {
+        fail(`typesafe other-400 passthrough: got ${JSON.stringify(out)}`);
+      }
+      if (out.error?.includes("max_tokens_exceeded")) {
+        fail(`typesafe other-400 passthrough: remedy leaked ${JSON.stringify(out.error)}`);
+      }
+      ok("typesafe other 400 bodies pass through unchanged");
+    }
+
     // Edge case: fallbackFrom mapping -- 429 yields rate-limit text;
     // non-429 APIError keeps the generic (HTTP N) form.
     {

@@ -321,6 +321,13 @@ export async function typesafeJudge({ state, questions, images, timeout_ms, mode
       fallback: false,
     });
   } catch (err) {
+    // Issue #191: max_tokens_exceeded is a deterministic 400 (input-context
+    // bound, and forwarded max_tokens is rejected) -- no retry; name the remedy.
+    if (typeof err?.message === "string" && err.message.includes("max_tokens_exceeded")) {
+      return fallbackEnvelope(
+        "400 max_tokens_exceeded: state or questions exceed the model context; reduce state size or question count (long-context support: TYPESAFE_LONG_CONTEXT)",
+      );
+    }
     return fallbackFrom(err, "typesafe request failed");
   }
 }
