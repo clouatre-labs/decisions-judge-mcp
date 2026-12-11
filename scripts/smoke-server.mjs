@@ -13,7 +13,11 @@ function fail(msg) {
 }
 
 try {
-  server = await startServer({ env: { ...process.env, TYPESAFE_API_KEY: "" } });
+  server = await startServer({
+    env: { ...process.env, TYPESAFE_API_KEY: "" },
+    captureStderr: true,
+    collectNotifications: true,
+  });
 
   // Arrange: initialize handshake.
   const init = await server.request("initialize", {
@@ -74,6 +78,40 @@ try {
   if (parsed.fallback !== true || typeof parsed.error !== "string") {
     fail(`expected fallback envelope, got: ${text.slice(0, 120)}`);
   }
+
+  // Act: give the server a tick to flush the stderr diagnostic line and the
+  // loggingMessage notification for the keyless judge call above.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  // Assert: exactly one stderr diagnostic line with model, latency_ms, fallback.
+  const diagLines = server.stderrLines.filter((l) => {
+    try {
+      const d = JSON.parse(l);
+      return d.latency_ms !== undefined && d.fallback !== undefined;
+    } catch {
+      return false;
+    }
+  });
+  if (diagLines.length !== 1) {
+    fail(`expected 1 stderr diagnostic line, got ${diagLines.length}: ${server.stderrLines.join(" | ").slice(0, 300)}`);
+  }
+  let diag;
+  try {
+    diag = JSON.parse(diagLines[0]);
+  } catch {
+    fail(`diagnostic line is not JSON: ${diagLines[0].slice(0, 120)}`);
+  }
+  // Keyless fallback envelopes carry no model key; when present it must be a
+  // string. latency_ms and fallback:true are always emitted.
+  if (diag.model !== undefined && typeof diag.model !== "string") {
+    fail("diagnostic line model is not a string");
+  }
+  if (!(typeof diag.latency_ms === "number" && diag.latency_ms >= 0)) {
+    fail("diagnostic line missing numeric latency_ms");
+  }
+  if (diag.fallback !== true) fail("diagnostic line missing fallback:true");
+  // Assert: a loggingMessage notification arrived for the judge call.
+  const logNotifs = server.notifications.filter((n) => n.method === "notifications/message");
+  if (logNotifs.length < 1) fail("no loggingMessage notification received");
 
   // Act: invalid input (questions as array) must return a tool error, not crash.
   const bad = await server.request("tools/call", {

@@ -160,6 +160,30 @@ const MAX_PAYLOAD_BYTES = 262144;
 // Provider dispatch: sanitize inputs, enforce the payload cap, then hand off.
 // Every error lands in the fallback envelope.
 async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx) {
+  // Per-request diagnostics: one stderr JSON line per call, plus a best-effort
+  // MCP logging notification. Payload contents and credentials never logged.
+  const startedAt = performance.now();
+  const emitDiagnostics = (result) => {
+    try {
+      const payload = result?.structuredContent ?? {};
+      const latencyMs = Math.round(performance.now() - startedAt);
+      const diag = {
+        model: payload.model,
+        latency_ms: latencyMs,
+        usage: payload.usage,
+        fallback: payload.fallback,
+        ...(payload.error !== undefined ? { error: payload.error } : {}),
+      };
+      console.error(JSON.stringify(diag));
+      try {
+        ctx?.mcpReq?.log("info", diag);
+      } catch {
+        // Logging must never affect the tool result.
+      }
+    } catch {
+      // Diagnostics must never affect the tool result.
+    }
+  };
   const cleanState = stripProtoKeys(state);
   const cleanQuestions = stripProtoKeys(questions);
   const cleanImages = stripProtoKeys(images);
@@ -170,29 +194,41 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
   try {
     validateImages(cleanQuestions, cleanImages);
   } catch (err) {
-    return fallbackEnvelope(err && err.message ? err.message : "images validation failed");
+    const result = fallbackEnvelope(err && err.message ? err.message : "images validation failed");
+    emitDiagnostics(result);
+    return result;
   }
   let encodedImages;
   try {
     encodedImages = loadImagesFromPaths(cleanImages);
   } catch (err) {
-    return fallbackEnvelope(err && err.message ? err.message : "image loading failed");
+    const result = fallbackEnvelope(err && err.message ? err.message : "image loading failed");
+    emitDiagnostics(result);
+    return result;
   }
   // Specs are validated exactly once per call here, so both providers return
   // the same fix-hint fallback and no request is sent for a malformed spec.
   const invalid = validateQuestions(cleanQuestions);
-  if (invalid) return fallbackEnvelope(invalid);
+  if (invalid) {
+    const result = fallbackEnvelope(invalid);
+    emitDiagnostics(result);
+    return result;
+  }
   // Serialize once and measure UTF-8 bytes (Buffer.byteLength), not UTF-16
   // code units, so non-ASCII payloads cannot slip past the cap.
   const serialized = JSON.stringify({ state: cleanState, questions: cleanQuestions });
   if (Buffer.byteLength(serialized, "utf8") > MAX_PAYLOAD_BYTES) {
-    return fallbackEnvelope("payload exceeds 256 KiB limit");
+    const result = fallbackEnvelope("payload exceeds 256 KiB limit");
+    emitDiagnostics(result);
+    return result;
   }
   const dispatch = provider === "cloudflare-workers-ai" ? cloudflareDispatch : typesafeJudge;
-  return dispatch(
+  const result = await dispatch(
     { state: cleanState, questions: cleanQuestions, images: encodedImages, timeout_ms, model },
     ctx,
   );
+  emitDiagnostics(result);
+  return result;
 }
 
 // Cloudflare path: flat {state, questions} body via cloudflareJudge. Any
@@ -220,6 +256,7 @@ function buildServer() {
     {
       instructions:
         "Single 'judge' tool: sends application state plus typed questions (noul/choice/score) to the configured decision model in one request; never blocks. Question shapes and per-provider model values are in the tool's input schema.",
+      capabilities: { logging: {} },
     },
   );
   server.registerTool(
