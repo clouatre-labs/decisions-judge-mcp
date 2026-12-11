@@ -28,10 +28,11 @@ import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
-import { cloudflareJudge } from "./providers/cloudflare-workers-ai.mjs";
+import { cloudflareJudge, CF_DEFAULT_MODEL } from "./providers/cloudflare-workers-ai.mjs";
 import { REGISTERED_PROMPTS } from "./prompts.mjs";
 import { questionsSchema } from "./schema.mjs";
 import {
+  DEFAULT_MODEL,
   envelope,
   fallbackEnvelope,
   fallbackFrom,
@@ -79,6 +80,14 @@ if (provider === "typesafe-api" && !process.env.TYPESAFE_API_KEY) {
 }
 
 // Question specs live in schema.mjs so aptu.dev imports the same definitions.
+// Resolved default model, so the schema description never hardcodes a stale
+// model id: the description reflects what the configured provider will use.
+const defaultModelText =
+  provider === "cloudflare-workers-ai"
+    ? `${CF_DEFAULT_MODEL} (accepts clef or clef-flash)`
+    : `${DEFAULT_MODEL} or TYPESAFE_DEFAULT_MODEL`;
+const modelDescription = `Optional model override: any model id on typesafe-api, default ${defaultModelText}; on cloudflare-workers-ai only clef or clef-flash are accepted.`;
+
 const inputSchema = z.object({
   state: z
     .union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string()])
@@ -86,7 +95,7 @@ const inputSchema = z.object({
       "Application state the questions judge, as a JSON object or array; not a serialized JSON string.",
     ),
   questions: questionsSchema.describe(
-    'Map of name to question spec (type: noul|choice|score). Example: {is_bug: {type: "noul", instructions: "Is this a defect?"}}.',
+    'Map of name to question spec, passed as an object (never a serialized JSON string): {name: {type: "noul"|"choice"|"score", instructions: "...", criteria?}}. Example: {is_bug: {type: "noul", instructions: "Is this a defect?"}}. score questions cannot reference images.',
   ),
   timeout_ms: z
     .number()
@@ -99,14 +108,12 @@ const inputSchema = z.object({
     .string()
     .min(1)
     .optional()
-    .describe(
-      "Optional model override: clef or clef-flash on cloudflare-workers-ai (other values rejected); any model id on typesafe-api, default jev-1.14.0 or TYPESAFE_DEFAULT_MODEL.",
-    ),
+    .describe(modelDescription),
   images: z
     .record(z.string().min(1), z.string().min(1))
     .optional()
     .describe(
-      'Optional map of asset name to local PNG/JPEG file path (256-1568 px, max 16 MiB); path must be accessible from the server filesystem. Reference as <name> in noul/choice instructions (both providers; at most 4 images per request on cloudflare-workers-ai).',
+      'Optional map of asset name to local PNG/JPEG file path (256-1568 px, max 16 MiB, at most 4 images per request on cloudflare-workers-ai); each entry must be referenced as <name> in a noul or choice instruction, and score questions cannot reference images. Path must be accessible from the server filesystem.',
     ),
 });
 
