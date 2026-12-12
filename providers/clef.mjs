@@ -1,37 +1,33 @@
-// Opt-in Cloudflare Workers AI provider for the judge tool.
+// Clef provider for the judge tool via Cloudflare Workers AI.
 //
-// Explicit selection only: never inferred from which env vars happen to be
-// set. Minimal retry policy: only 429 and transport errors are retried; auth
-// (401/403) and other 4xx fail fast. Abort-aware via an AbortController
-// combining timeout_ms and the caller's signal.
-//
-// Clef contract (issue #160):
 // POST /client/v4/accounts/{id}/ai/run/@cf/cloudflare/clef with a flat body
 // {model, state, questions[, images]}, where `model` is the required body
 // selector ("clef" or "clef-flash"). Only clef | clef-flash (also accepted
 // in their @cf/cloudflare/<id> forms) are accepted as a model override;
-// anything else is rejected before the request. `images` (issue #163) is an array of at most 4
-// entries {content_type, base64}, present only when images are supplied.
-// The response is unwrapped from result.{answers, model, usage}. Clef is a
-// rolling alias with no version pin.
+// anything else is rejected before the request. `images` is an array of at
+// most 4 entries {content_type, base64}, present only when images are
+// supplied. The response is unwrapped from result.{answers, model, usage}.
+// Clef is a rolling alias with no version pin.
+//
+// Minimal retry policy: only 429 and transport errors are retried; auth
+// (401/403) and other 4xx fail fast. Abort-aware via an AbortController
+// combining timeout_ms and the caller's signal.
 //
 // Any surfaced error string is scrubbed of the token and account id values
 // before reaching the caller.
 
-const CF_RETRY_LIMIT = 2;
-const CF_BACKOFF_MS = 500;
+const RETRY_LIMIT = 2;
+const BACKOFF_MS = 500;
 
-export const CF_DEFAULT_MODEL = "@cf/cloudflare/clef";
+export const DEFAULT_MODEL = "@cf/cloudflare/clef";
 
-// Provider-conditional pre-dispatch validation (issue #202): Clef's strict
-// request schema rejects criteria keys on noul questions (HTTP 422), so the
-// rejection happens here, before any request, with a fix hint naming the
-// offending question. The typesafe-api provider keeps accepting criteria on
-// noul (it maps to noul(instructions, criteria) there) and is untouched.
-// Criteria values are never echoed back -- the hint names the question and
-// the remedy only. Returns the first error's message, or null when every
-// spec is acceptable to Clef.
-export function validateQuestionsForCf(questions) {
+// Provider-conditional pre-dispatch validation: Clef's strict request schema
+// rejects criteria keys on noul questions (HTTP 422), so the rejection
+// happens here, before any request, with a fix hint naming the offending
+// question. Criteria values are never echoed back -- the hint names the
+// question and the remedy only. Returns the first error's message, or null
+// when every spec is acceptable to Clef.
+export function validateNoulCriteria(questions) {
   for (const [name, spec] of Object.entries(questions ?? {})) {
     if (spec?.type === "noul" && spec.criteria !== undefined && spec.criteria !== null) {
       return `questions.${name}: noul question carries "criteria", which the clef provider rejects (HTTP 422); move the criteria text into "instructions"`;
@@ -42,9 +38,9 @@ export function validateQuestionsForCf(questions) {
 
 // Resolve a model override to the URL route and the required body selector
 // for the Clef family. Throws before any request for anything else.
-export function resolveCfModel(model) {
+export function resolveModel(model) {
   if (model === undefined || model === "clef" || model === "@cf/cloudflare/clef") {
-    return { route: CF_DEFAULT_MODEL, selector: "clef" };
+    return { route: DEFAULT_MODEL, selector: "clef" };
   }
   if (model === "clef-flash" || model === "@cf/cloudflare/clef-flash") {
     return { route: "@cf/cloudflare/clef-flash", selector: "clef-flash" };
@@ -54,7 +50,7 @@ export function resolveCfModel(model) {
 
 // Cloudflare account ids are 32 hex chars; reject anything else (empty,
 // whitespace, path-unsafe characters) before URL interpolation.
-const CF_ACCOUNT_ID_RE = /^[a-f0-9]{32}$/i;
+const ACCOUNT_ID_RE = /^[a-f0-9]{32}$/i;
 
 // Escape a literal for embedded use in a RegExp.
 function escapeRegExp(text) {
@@ -101,8 +97,8 @@ function isPlainObject(value) {
   return Object.prototype.toString.call(value) === "[object Object]";
 }
 
-// Clef accepts at most 4 images per request (issue #163).
-const CF_MAX_IMAGES = 4;
+// Clef accepts at most 4 images per request.
+const MAX_IMAGES = 4;
 
 // Map the first byte of the decoded image to a MIME type. The server already
 // validates PNG/JPEG magic bytes, so anything else is a programming error.
@@ -118,8 +114,8 @@ function cfImageContentType(firstByte) {
 function buildClefImages(images) {
   if (!images || typeof images !== "object") return [];
   const names = Object.keys(images);
-  if (names.length > CF_MAX_IMAGES) {
-    throw new Error(`cloudflare provider accepts at most ${CF_MAX_IMAGES} images per request; got ${names.length}`);
+  if (names.length > MAX_IMAGES) {
+    throw new Error(`cloudflare provider accepts at most ${MAX_IMAGES} images per request; got ${names.length}`);
   }
   return names.map((name) => {
     const decoded = Buffer.from(String(images[name]), "base64");
@@ -127,8 +123,8 @@ function buildClefImages(images) {
   });
 }
 
-export async function cloudflareJudge({ state, questions, images, model, timeout_ms, signal }) {
-  const { route, selector } = resolveCfModel(model);
+export async function clefJudge({ state, questions, images, model, timeout_ms, signal }) {
+  const { route, selector } = resolveModel(model);
   const clefImages = buildClefImages(images);
   const token = process.env.CLOUDFLARE_API_TOKEN;
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -138,7 +134,7 @@ export async function cloudflareJudge({ state, questions, images, model, timeout
   if (!accountId) {
     throw new Error("cloudflare provider requires CLOUDFLARE_ACCOUNT_ID in the environment");
   }
-  if (!CF_ACCOUNT_ID_RE.test(accountId)) {
+  if (!ACCOUNT_ID_RE.test(accountId)) {
     throw new Error("cloudflare provider requires CLOUDFLARE_ACCOUNT_ID to be a 32-character hex account id");
   }
 
@@ -163,7 +159,7 @@ export async function cloudflareJudge({ state, questions, images, model, timeout
       ...(clefImages.length > 0 ? { images: clefImages } : {}),
     });
     let lastErr = null;
-    for (let attempt = 0; attempt <= CF_RETRY_LIMIT; attempt++) {
+    for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
       if (attempt > 0) {
         let t;
         let rejectAbort;
@@ -174,7 +170,7 @@ export async function cloudflareJudge({ state, questions, images, model, timeout
         try {
           await new Promise((resolve, reject) => {
             rejectAbort = reject;
-            t = setTimeout(resolve, CF_BACKOFF_MS * attempt);
+            t = setTimeout(resolve, BACKOFF_MS * attempt);
             controller.signal.addEventListener("abort", onBackoffAbort, { once: true });
           });
         } finally {
@@ -198,7 +194,7 @@ export async function cloudflareJudge({ state, questions, images, model, timeout
         lastErr = err;
         continue;
       }
-      if (res.status === 429 && attempt < CF_RETRY_LIMIT) {
+      if (res.status === 429 && attempt < RETRY_LIMIT) {
         // Consume/cancel the 429 body before backing off.
         try {
           await res.arrayBuffer();

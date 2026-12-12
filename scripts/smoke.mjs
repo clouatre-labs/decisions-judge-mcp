@@ -3,7 +3,8 @@
 // three templates, prompts/get must return one user message with a
 // version-stamped judge skeleton, and an unknown prompt name must return a
 // JSON-RPC error. Exits 0 on success, non-zero on any failure or timeout.
-// Does not require TYPESAFE_API_KEY.
+// Starts the server with dummy credentials so it boots on credential-less CI;
+// no network happens during this smoke test.
 import { startServer } from "./lib/stdio-client.mjs";
 
 const PROMPT_NAMES = ["verify-claim", "classify", "route"];
@@ -16,7 +17,14 @@ function fail(msg) {
 }
 
 try {
-  server = await startServer();
+  server = await startServer({
+    env: {
+      ...process.env,
+      JUDGE_PROVIDER: "clef",
+      CLOUDFLARE_API_TOKEN: "smoke-test-token",
+      CLOUDFLARE_ACCOUNT_ID: "0".repeat(32),
+    },
+  });
 
   // Arrange: initialize handshake.
   const init = await server.request("initialize", {

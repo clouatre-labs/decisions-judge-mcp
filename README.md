@@ -9,7 +9,9 @@
 
 **Typed decisions for AI agents, as an MCP tool.** Ask yes/no probability (`noul`), choice among options, or score on ordered levels about any JSON application state — all questions answered in one fast request. [OpenSSF Best Practices silver certified](https://www.bestpractices.dev/projects/17101).
 
-Backed by the [TypeSafe System One](https://typesafe.ai) decision model (Jev) via [`@typesafe-ai/sdk`](https://www.npmjs.com/package/@typesafe-ai/sdk), with an opt-in [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/clef/) provider running Cloudflare's Clef decision model — see [Providers](#providers). Further reading on decision-model patterns, from the author's [blog](https://clouatre.ca/blog/).
+Powered by [Cloudflare's Clef decision model](https://developers.cloudflare.com/workers-ai/models/clef/) via Workers AI, with a fallback envelope that never blocks. Further reading on decision-model patterns, from the author's [blog](https://clouatre.ca/blog/).
+
+> **Breaking change:** `JUDGE_PROVIDER` now accepts only `clef` (its default; previously `typesafe-api` or `cloudflare-workers-ai`), and the `TYPESAFE_API_KEY`, `TYPESAFE_DEFAULT_MODEL`, and `TYPESAFE_LONG_CONTEXT` variables are removed. Configure the two Cloudflare variables below instead.
 
 ## Get started
 
@@ -21,7 +23,10 @@ Add to `claude_desktop_config.json` (`~/Library/Application Support/Claude/`) �
     "decisions-judge": {
       "command": "npx",
       "args": ["-y", "decisions-judge-mcp"],
-      "env": { "TYPESAFE_API_KEY": "your-key-here" }
+      "env": {
+        "CLOUDFLARE_API_TOKEN": "your-token-here",
+        "CLOUDFLARE_ACCOUNT_ID": "your-32-hex-account-id"
+      }
     }
   }
 }
@@ -48,10 +53,10 @@ The server speaks stdio only: newline-delimited JSON-RPC over stdin/stdout, for 
 ## Architecture
 
 <p align="center">
-  <img alt="Architecture diagram: an MCP client sends typed questions to the judge tool, which asks the TypeSafe Jev decision model and returns noul, choice, or score answers" src="docs/diagrams/architecture.svg" width="560">
+  <img alt="Architecture diagram: an MCP client sends typed questions to the judge tool, which asks the Clef decision model and returns noul, choice, or score answers" src="docs/diagrams/architecture.svg" width="560">
 </p>
 
-*Figure 1: Typed decisions flow from the MCP client through the judge tool to the TypeSafe decision model.*
+*Figure 1: Typed decisions flow from the MCP client through the judge tool to the Clef decision model.*
 
 ## Demo
 
@@ -97,7 +102,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to regenerate the demo.
       "probabilities": { "merge": 0.97, "iterate": 0.02, "escalate": 0.01 }
     }
   },
-  "model": "jev-1.14.0",
+  "model": "clef",
   "usage": { "input_tokens": 214, "output_tokens": 18 },
   "fallback": false
 }
@@ -105,7 +110,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to regenerate the demo.
 
 ## Quickstart
 
-Requires Node >= 22 and at least one TypeSafe API key (see [Configuration](#configuration)).
+Requires Node >= 22 and Cloudflare credentials (see [Configuration](#configuration)).
 
 ```sh
 npx -y decisions-judge-mcp          # latest
@@ -114,15 +119,11 @@ npx -y decisions-judge-mcp@1.3.0    # pinned, for supply-chain reproducibility
 
 ## Configuration
 
-- **`TYPESAFE_API_KEY`**: required for the default `typesafe-api` provider. Retry on rate limits (429) and transient errors (408/5xx) is owned by the SDK default retry policy.
-- **`JUDGE_PROVIDER`** (default `typesafe-api`): provider selector, `typesafe-api` or `cloudflare-workers-ai`; read once at startup.
-- **`CLOUDFLARE_API_TOKEN`** / **`CLOUDFLARE_ACCOUNT_ID`** (only for `cloudflare-workers-ai`): a Cloudflare token with `Account -> Workers AI -> Edit` permission, and the 32-character hex Cloudflare account id.
-- **`TYPESAFE_DEFAULT_MODEL`** (optional, `typesafe-api` provider only): overrides the pinned default model (`jev-1.14.0`) when the caller passes no `model` input. A caller `model` input always wins over the env value. The Cloudflare provider's default is unaffected (it runs `@cf/cloudflare/clef`).
-- **`TYPESAFE_LONG_CONTEXT`** (optional, `typesafe-api` provider only): opt-in long-context flag. Set to `true` or `1` (read once at startup) to send the `TypeSafe-Danger-Zone-Long-Context: true` header on judge requests, unlocking the 262k-token context on `jev` 1.13/1.14 (per docs.typesafe.ai). Unset, or any other value, sends no header. This is a danger-zone flag: only enable it with a model that supports long context.
+- **`JUDGE_PROVIDER`** (default `clef`): provider selector; only `clef` is accepted. Read once at startup.
+- **`CLOUDFLARE_API_TOKEN`** (required): a Cloudflare token with `Account -> Workers AI -> Edit` permission. Retry on rate limits (429) and transport errors is built in (2 retries, 500ms backoff); auth (401/403) fails fast.
+- **`CLOUDFLARE_ACCOUNT_ID`** (required): the 32-character hex Cloudflare account id.
 
-Invalid `JUDGE_PROVIDER` values, or `cloudflare-workers-ai` selected with missing Cloudflare credentials, fail fast at startup (non-zero exit naming the offending variable).
-
-Selecting `typesafe-api` with no key configured prints a startup warning (the server still runs; judge calls return fallback envelopes) instead of exiting.
+Invalid `JUDGE_PROVIDER` values, or missing/malformed Cloudflare variables, fail fast at startup (non-zero exit naming the offending variable).
 
 ## MCP client configuration
 
@@ -130,7 +131,7 @@ Selecting `typesafe-api` with no key configured prints a startup warning (the se
 
 ```sh
 claude mcp add --scope user decisions-judge \
-  --env TYPESAFE_API_KEY=... -- npx -y decisions-judge-mcp
+  --env CLOUDFLARE_API_TOKEN=... --env CLOUDFLARE_ACCOUNT_ID=... -- npx -y decisions-judge-mcp
 ```
 
 **goose** (`~/.config/goose/config.yaml`):
@@ -144,14 +145,15 @@ mcp:
         - -y
         - decisions-judge-mcp
       env:
-        TYPESAFE_API_KEY: "..."
+        CLOUDFLARE_API_TOKEN: "..."
+        CLOUDFLARE_ACCOUNT_ID: "..."
 ```
 
 **pi** (`~/.config/pi/mcp.json` or equivalent): same JSON shape as [Get started](#get-started), pointing your coding agent's MCP config at the same command and env.
 
 ## Tool reference: `judge`
 
-Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, max 60000), `model` (optional override of the resolved model; the TypeSafe path defaults to `DEFAULT_MODEL` (`jev-1.14.0`), overridable via `TYPESAFE_DEFAULT_MODEL` — see [Configuration](#configuration); the Cloudflare path defaults to `@cf/cloudflare/clef` and accepts only `clef` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope), and `images` (optional map of asset name → local image file path, see below).
+Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, max 60000), `model` (optional override; defaults to `clef` and accepts only `clef` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope), and `images` (optional map of asset name → local image file path, see below).
 
 Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
 
@@ -163,7 +165,7 @@ Instructions and criteria values accept either plain strings or arbitrary JSON s
 
 ### Image-backed noul and choice questions (preview)
 
-The optional `images` map enables image-backed `noul` and `choice` questions on both providers. Each entry maps an asset name to a local PNG or JPEG file path; the server reads the file and validates it (PNG/JPEG magic bytes, 256-1568 px per side, max 16 MiB) before base64-encoding it for the API. Reference an asset as `<name>` in `noul`/`choice` instructions; every image must be referenced by at least one such question, and `score`/`box` questions over images are rejected. The `cloudflare-workers-ai` provider forwards images to Clef, which accepts at most 4 images per request (a larger set is rejected before any request); Clef's own per-image and request body size limits are lower than the server's 16 MiB file cap, so an oversized image surfaces as a Cloudflare API error in the fallback envelope. Preview status: the contract may change; the model accuracy rubric it ships behind is recorded in `docs/audit/2026-11-24-image-rubric-rerun.md`.
+The optional `images` map enables image-backed `noul` and `choice` questions. Each entry maps an asset name to a local PNG or JPEG file path; the server reads the file and validates it (PNG/JPEG magic bytes, 256-1568 px per side, max 16 MiB) before base64-encoding it for the API. Reference an asset as `<name>` in `noul`/`choice` instructions; every image must be referenced by at least one such question, and `score`/`box` questions over images are rejected. Clef accepts at most 4 images per request (a larger set is rejected before any request); Clef's own per-image and request body size limits are lower than the server's 16 MiB file cap, so an oversized image surfaces as a Cloudflare API error in the fallback envelope. Preview status: the contract may change; the model accuracy rubric it ships behind is recorded in `docs/audit/2026-11-24-image-rubric-rerun.md`.
 
 ```jsonc
 {
@@ -182,7 +184,7 @@ Output: `{answers, model, usage}` on success, `{fallback: true, error}` on failu
 
 ## Writing good questions
 
-Jev answers short, well-framed questions better than terse ones. A working reference implementation ([LamplighterPaul/jev-piano](https://github.com/LamplighterPaul/jev-piano)) demonstrates the idiom.
+Decision models answer short, well-framed questions better than terse ones. A working reference implementation ([LamplighterPaul/jev-piano](https://github.com/LamplighterPaul/jev-piano)) demonstrates the idiom.
 
 Four patterns, all applicable to the three question types (`noul`, `choice`, `score`):
 
@@ -246,16 +248,14 @@ Fill in the state and send it to the judge tool.
 
 ## Providers
 
-Selected once at startup via `JUDGE_PROVIDER` (default `typesafe-api`); the judge tool's schema and behavior are identical under both providers, and both accept the `images` input (at most 4 images per request on `cloudflare-workers-ai`). `typesafe-api` uses `@typesafe-ai/sdk` with a single TYPESAFE_API_KEY (see [Configuration](#configuration)); `cloudflare-workers-ai` runs Cloudflare's Clef decision model (default `@cf/cloudflare/clef`, a rolling alias with no version pin; a `clef` or `clef-flash` `model` override selects the same family; only those two values (also accepted as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-flash`) are accepted on the Cloudflare path, and any other `model` is rejected before the request with a fallback envelope) through Cloudflare Workers AI and requires the two Cloudflare variables above.
+The judge runs on Cloudflare's Clef decision model through Workers AI (default `@cf/cloudflare/clef`, a rolling alias with no version pin; a `clef` or `clef-flash` `model` override selects the same family, and any other value is rejected before the request with a fallback envelope). It requires the two Cloudflare variables above; error strings are scrubbed of the token and account id before reaching the caller.
 
 ## Development
 
 ```sh
 npm ci
 npm test                      # node --check server.mjs, then scripts/smoke.mjs, smoke-judge.mjs, smoke-server.mjs
-# Image accuracy probe (issue #95; needs TYPESAFE_API_KEY, makes live API calls):
-# node scripts/probe-images.mjs [--model jev-1.14.0] [--provider cloudflare [--model clef|clef-flash]]
-node server.mjs                # stdio server; needs TYPESAFE_API_KEY to answer
+node server.mjs                # stdio server; needs CLOUDFLARE_API_TOKEN/CLOUDFLARE_ACCOUNT_ID to answer
 npm run test:coverage          # c8 line-coverage gate, >= 80%
 ```
 

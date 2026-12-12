@@ -2,7 +2,7 @@
 
 ## Project overview
 
-decisions-judge-mcp is an MCP stdio server (Node >= 22, ESM) exposing one `judge` tool backed by the @typesafe-ai/sdk: it sends application state plus typed questions (noul, choice, score) to the TypeSafe System One model and returns structured answers; failures return a `{fallback: true, error}` envelope instead of blocking. Layout: `server.mjs` is the entry point, `schema.mjs` holds the shared judge question schema (zod specs and fix hints, exported as `decisions-judge-mcp/schema`), `prompts.mjs` holds the prompt templates, and `providers/` holds the TypeSafe API and Cloudflare Workers AI backends.
+decisions-judge-mcp is an MCP stdio server (Node >= 22, ESM) exposing one `judge` tool backed by Cloudflare's Clef decision model via Workers AI: it sends application state plus typed questions (noul, choice, score) to Clef and returns structured answers; failures return a `{fallback: true, error}` envelope instead of blocking. Layout: `server.mjs` is the entry point, `core.mjs` holds the shared envelope and validation helpers, `schema.mjs` holds the shared judge question schema (zod specs and fix hints, exported as `decisions-judge-mcp/schema`), `prompts.mjs` holds the prompt templates, and `providers/clef.mjs` holds the Clef backend.
 
 ## Stack & Commands
 

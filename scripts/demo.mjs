@@ -1,14 +1,12 @@
 // Demo transcript for docs/demo.tape (VHS). Spawns node server.mjs over
 // newline-delimited JSON-RPC stdio and runs two judge scenes:
 //   Scene 1: the README Example tools/call, pretty-printed result.
-//   Scene 2: server spawned with TYPESAFE_API_KEY explicitly absent, showing
-//            the guaranteed {fallback: true, error} envelope.
+//   Scene 2: server spawned with dummy clef credentials, showing the
+//            guaranteed {fallback: true, error} envelope for a question the
+//            clef contract rejects before any request.
 // Scene 1 always prints the checked-in README Example response fixture
 // (deterministic, offline, no cost). A live API call runs only when both
-// DEMO_LIVE=1 and TYPESAFE_API_KEY are set in the environment.
-//   Scene 2: server spawned with TYPESAFE_API_KEY explicitly absent and other
-//            provider credentials scrubbed, showing the guaranteed
-//            {fallback: true, error} envelope.
+// DEMO_LIVE=1 and CLOUDFLARE_API_TOKEN are set in the environment.
 // Never echoes environment values. Node >= 20, no dependencies.
 import { spawn } from "node:child_process";
 
@@ -68,26 +66,48 @@ const README_EXAMPLE_RESPONSE = {
       probabilities: { merge: 0.97, iterate: 0.02, escalate: 0.01 },
     },
   },
-  model: "jev-latest",
+  model: "clef",
   usage: { input_tokens: 214, output_tokens: 18 },
   fallback: false,
 };
 
-// Environment variables unrelated to the typesafe-api default provider.
-// Scrubbed from the child env so the outage scene is deterministic.
+// Environment variables unrelated to the clef provider. Scrubbed from the
+// child env so the demo scenes are deterministic.
 const PROVIDER_ENV_KEYS = [
   "JUDGE_PROVIDER",
   "CLOUDFLARE_API_TOKEN",
   "CLOUDFLARE_ACCOUNT_ID",
 ];
 
+// Dummy clef credentials so the child server starts without real ones; the
+// outage-scene judge call is rejected before any request, so they are never
+// used on the network.
+const DUMMY_CLEF_ENV = {
+  JUDGE_PROVIDER: "clef",
+  CLOUDFLARE_API_TOKEN: "demo-dummy-token",
+  CLOUDFLARE_ACCOUNT_ID: "0".repeat(32),
+};
+
+// Outage-scene input: a noul question carrying criteria is rejected by the
+// clef pre-dispatch gate, guaranteeing an offline fallback envelope.
+const OUTAGE_ARGS = {
+  state: JUDGE_ARGS.state,
+  questions: {
+    ready_to_merge: {
+      type: "noul",
+      instructions: "Is this change safe to merge?",
+      criteria: { yes: "safe", no: "unsafe" },
+    },
+  },
+};
+
 // Spawn server.mjs and run one judge tools/call over MCP stdio, returning the
 // parsed JSON payload from the tool's text content.
-function runJudge({ omitApiKey }) {
+function runJudge({ judgeArguments, childEnv }) {
   return new Promise((resolve, reject) => {
     const env = { ...process.env };
     for (const key of PROVIDER_ENV_KEYS) delete env[key];
-    if (omitApiKey) delete env.TYPESAFE_API_KEY;
+    Object.assign(env, childEnv);
     const child = spawn(process.execPath, ["server.mjs"], {
       stdio: ["pipe", "pipe", "pipe"],
       env,
@@ -127,7 +147,7 @@ function runJudge({ omitApiKey }) {
               jsonrpc: "2.0",
               id: 2,
               method: "tools/call",
-              params: { name: "judge", arguments: JUDGE_ARGS },
+              params: { name: "judge", arguments: judgeArguments },
             }) + "\n",
           );
         } else if (msg.id === 2) {
@@ -199,16 +219,17 @@ function runJudge({ omitApiKey }) {
 await sleep(400);
 console.log("\n== judge: success ==");
 await sleep(600);
-if (process.env.DEMO_LIVE === "1" && process.env.TYPESAFE_API_KEY) {
-  console.log(highlightJson(await runJudge({ omitApiKey: false })));
+if (process.env.DEMO_LIVE === "1" && process.env.CLOUDFLARE_API_TOKEN) {
+  console.log(highlightJson(await runJudge({ judgeArguments: JUDGE_ARGS, childEnv: {} })));
 } else {
   // Deterministic checked-in fixture: no cost, no network.
   console.log(highlightJson(README_EXAMPLE_RESPONSE));
 }
 await sleep(1500);
 
-// Scene 2: deliberate outage -- no TYPESAFE_API_KEY in the child env.
-const outage = await runJudge({ omitApiKey: true });
+// Scene 2: guaranteed fallback envelope -- the question is rejected before
+// any request, so no real credentials are needed.
+const outage = await runJudge({ judgeArguments: OUTAGE_ARGS, childEnv: DUMMY_CLEF_ENV });
 if (outage.fallback !== true) {
   console.error("outage scene failed: expected fallback envelope");
   process.exit(1);
@@ -220,7 +241,7 @@ if (typeof outage.error !== "string") {
   );
   process.exit(1);
 }
-console.log("\n== judge: fallback envelope (no API key) ==");
+console.log("\n== judge: fallback envelope (clef pre-dispatch rejection) ==");
 await sleep(600);
 console.log(highlightJson(outage));
 await sleep(1500);
