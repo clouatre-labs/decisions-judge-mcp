@@ -90,11 +90,15 @@ export function validateQuestions(questions) {
 
 // Image asset limits per Cloudflare's Clef docs: PNG/JPEG/WebP, 4 MiB and
 // 16 megapixels per image, 8 MiB total decoded, max 4 images. Enforced by
-// loadImagesFromPaths before any request.
+// loadImagesFromPaths before any request. The count and total caps are
+// per-model (see imageLimitsFor in providers/clef.mjs): clef-2 allows 12
+// images and 16 MiB total decoded; these defaults cover clef and clef-flash.
 const IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 const IMAGE_MAX_PIXELS = 16_000_000;
-const IMAGES_TOTAL_MAX_BYTES = 8 * 1024 * 1024;
-const IMAGES_MAX_COUNT = 4;
+export const DEFAULT_IMAGE_LIMITS = {
+  maxImages: 4,
+  maxTotalDecodedBytes: 8 * 1024 * 1024,
+};
 
 // Cross-checks between the top-level images map and the questions that may
 // reference it. Runs in judgeHandler before any request so malformed
@@ -194,13 +198,15 @@ function webpDimensions(buf) {
 }
 
 // Read each image file path, enforce the Cloudflare-documented limits (4 MiB
-// and 16 megapixels per image, 8 MiB total, max 4 images), and return
-// {name -> {mime, base64}} for the request. The count cap and the 8 MiB total
-// are checked from file stats before any file is read. Asset keys are
-// sanitized to [A-Za-z0-9_-] (anything else is rejected with a
+// and 16 megapixels per image, plus the per-model total/count caps from
+// `limits`, defaulting to clef/clef-flash: 8 MiB total, max 4 images), and
+// return {name -> {mime, base64}} for the request. The count cap and the
+// total cap are checked from file stats before any file is read. Asset keys
+// are sanitized to [A-Za-z0-9_-] (anything else is rejected with a
 // caller-visible hint); every failure throws with a clear message so
 // judgeHandler lands it in the fallback envelope.
-export function loadImagesFromPaths(images) {
+export function loadImagesFromPaths(images, limits = DEFAULT_IMAGE_LIMITS) {
+  const totalMiB = Math.round(limits.maxTotalDecodedBytes / (1024 * 1024));
   const imageNames = images && typeof images === "object" ? Object.keys(images) : [];
   for (const name of imageNames) {
     if (name.replace(/[^A-Za-z0-9_-]/g, "_") !== name) {
@@ -233,14 +239,14 @@ export function loadImagesFromPaths(images) {
     }
     totalBytes += stats.size;
   }
-  if (totalBytes > IMAGES_TOTAL_MAX_BYTES) {
+  if (totalBytes > limits.maxTotalDecodedBytes) {
     throw new Error(
-      `images exceed the 8 MiB total limit (${totalBytes} bytes across ${imageNames.length} images); use smaller images`,
+      `images exceed the ${totalMiB} MiB total limit (${totalBytes} bytes across ${imageNames.length} images); use smaller images`,
     );
   }
-  if (imageNames.length > IMAGES_MAX_COUNT) {
+  if (imageNames.length > limits.maxImages) {
     throw new Error(
-      `images map accepts at most ${IMAGES_MAX_COUNT} images per request; got ${imageNames.length}`,
+      `images map accepts at most ${limits.maxImages} images per request; got ${imageNames.length}`,
     );
   }
   if (statError !== null) throw statError;

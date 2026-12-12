@@ -21,7 +21,7 @@ import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
-import { dispatchClef } from "./providers/clef.mjs";
+import { dispatchClef, imageLimitsFor } from "./providers/clef.mjs";
 import { REGISTERED_PROMPTS } from "./prompts.mjs";
 import { questionsSchema } from "./schema.mjs";
 import {
@@ -71,7 +71,7 @@ const inputSchema = z.object({
     .record(z.string().min(1), z.string().min(1))
     .optional()
     .describe(
-      'Optional map of asset name to local PNG/JPEG/WebP file path (max 4 MiB and 16 megapixels per image, 8 MiB total, at most 4 images per request); each entry must be referenced as <name> in a noul or choice instruction, and score questions cannot reference images. Path must be accessible from the server filesystem.',
+      'Optional map of asset name to local PNG/JPEG/WebP file path (max 4 MiB and 16 megapixels per image; clef/clef-flash: at most 4 images and 8 MiB total, clef-2: at most 12 images and 16 MiB total); each entry must be referenced as <name> in a noul or choice instruction, and score questions cannot reference images. Path must be accessible from the server filesystem.',
     ),
 });
 
@@ -153,6 +153,10 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
   let encodedImages = {};
   let validationError = null;
   try {
+    // Image limits follow the resolved model (request override, else
+    // JUDGE_MODEL, else clef); an unknown model is rejected here, before any
+    // image check, with the same error text as the provider resolver.
+    const imageLimits = imageLimitsFor(model);
     // Specs are validated exactly once per call here, so every malformed spec
     // returns the same fix-hint fallback and no request is sent.
     const specError = validateQuestions(cleanQuestions);
@@ -164,7 +168,7 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
       throw new Error("payload exceeds 256 KiB limit");
     }
     validateImages(cleanQuestions, cleanImages);
-    encodedImages = loadImagesFromPaths(cleanImages);
+    encodedImages = loadImagesFromPaths(cleanImages, imageLimits);
   } catch (err) {
     validationError = err && err.message ? err.message : "request validation failed";
   }
