@@ -26,8 +26,7 @@ export function fallbackEnvelope(error) {
 // other API errors append " (HTTP N)" when err.status is a number.
 export function fallbackFrom(err, defaultMessage) {
   if (isRateLimit(err)) {
-    const message = typeof err?.status === "number" ? `rate limited - retry shortly (HTTP ${err.status})` : "rate limited - retry shortly";
-    return fallbackEnvelope(message);
+    return fallbackEnvelope(`rate limited - retry shortly (HTTP ${err.status})`);
   }
   let message = err && err.message ? err.message : defaultMessage;
   if (err && typeof err.status === "number") message = `${message} (HTTP ${err.status})`;

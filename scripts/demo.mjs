@@ -7,7 +7,7 @@
 // Scene 1 always prints the checked-in README Example response fixture
 // (deterministic, offline, no cost). A live API call runs only when both
 // DEMO_LIVE=1 and CLOUDFLARE_API_TOKEN are set in the environment.
-// Never echoes environment values. Node >= 20, no dependencies.
+// Never echoes environment values. Node >= 22, no dependencies.
 import { spawn } from "node:child_process";
 
 const TIMEOUT_MS = 15_000;
