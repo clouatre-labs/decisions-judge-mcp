@@ -8,7 +8,7 @@ Cloudflare's Clef decision model via Workers AI.
 
 | Module | Role |
 | --- | --- |
-| `server.mjs` | Entry point (`bin`). MCP server over stdio (newline-delimited JSON-RPC via `serveStdio`); registers the `judge` tool and the prompt templates; validates question specs with zod before any provider call; enforces the 256 KiB payload limit; reads `JUDGE_PROVIDER` (only `clef`) exactly once at startup. |
+| `server.mjs` | Entry point (`bin`). MCP server over stdio (newline-delimited JSON-RPC via `serveStdio`); registers the `judge` tool and the prompt templates; validates question specs with zod before any provider call; enforces the 256 KiB payload limit; clef is the only backend (`JUDGE_PROVIDER` is no longer read). |
 | `core.mjs` | Provider-neutral helpers: MCP envelope construction, fallback envelopes, and the shared question/image validation checks. No network, no provider imports. |
 | `prompts.mjs` | Static, version-stamped decision-pattern prompt templates. Pure text builders — no execution, no network at resolution time. |
 | `providers/clef.mjs` | The only backend. Runs Cloudflare's Clef decision model (default `@cf/cloudflare/clef`, a rolling alias with no version pin; a `clef` or `clef-flash` `model` override selects the same family) through Cloudflare Workers AI; minimal retry (429/transport only), fail-fast on auth errors, secret redaction in error strings. |
