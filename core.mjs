@@ -5,7 +5,7 @@
 import { readFileSync, statSync } from "node:fs";
 
 export function isRateLimit(err) {
-  return err?.status === 429 || err?.status === 529;
+  return err?.status === 429;
 }
 
 export function envelope(payload) {
@@ -22,14 +22,11 @@ export function fallbackEnvelope(error) {
 }
 
 // Build a fallback envelope from a thrown value: prefer err.message, else the
-// default message; rate limits (status 429/529) get actionable retry-soon
-// text (with the server's retryAfterMs when provided); other API errors
-// append " (HTTP N)" when err.status is a number.
+// default message; rate limits (status 429) get actionable retry-soon text;
+// other API errors append " (HTTP N)" when err.status is a number.
 export function fallbackFrom(err, defaultMessage) {
   if (isRateLimit(err)) {
-    let message = "rate limited - retry shortly";
-    if (typeof err?.retryAfterMs === "number") message += ` (retry after ${err.retryAfterMs}ms)`;
-    if (typeof err?.status === "number") message += ` (HTTP ${err.status})`;
+    const message = typeof err?.status === "number" ? `rate limited - retry shortly (HTTP ${err.status})` : "rate limited - retry shortly";
     return fallbackEnvelope(message);
   }
   let message = err && err.message ? err.message : defaultMessage;
@@ -69,8 +66,11 @@ export function validateQuestionSpec(spec, name) {
       throw new Error(`${hint}score question requires "criteria" as an ordered array of at least two level descriptions; add criteria like ["low", "high"]`);
     }
   } else if (spec.type === "noul") {
-    if (!hasInstructions && !spec.criteria) {
-      throw new Error(`${hint}noul question requires "instructions" or "criteria"; add at least one`);
+    if (!hasInstructions) {
+      throw new Error(`${hint}noul question requires "instructions"; add instructions text naming the question`);
+    }
+    if (spec.criteria !== undefined && spec.criteria !== null) {
+      throw new Error(`${hint}noul question carries "criteria", which the clef provider rejects (HTTP 422); move the criteria text into "instructions"`);
     }
   }
 }
@@ -89,26 +89,28 @@ export function validateQuestions(questions) {
   return null;
 }
 
-// Image asset limits: PNG/JPEG only, 256-1568 px per side, 16 MiB per file.
-// Enforced by loadImagesFromPaths before any request.
-const IMAGE_MAX_BYTES = 16 * 1024 * 1024;
-const IMAGE_MIN_DIM = 256;
-const IMAGE_MAX_DIM = 1568;
+// Image asset limits per Cloudflare's Clef docs: PNG/JPEG/WebP, 4 MiB and
+// 16 megapixels per image, 8 MiB total decoded, max 4 images. Enforced by
+// loadImagesFromPaths before any request.
+const IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+const IMAGE_MAX_PIXELS = 16_000_000;
+const IMAGES_TOTAL_MAX_BYTES = 8 * 1024 * 1024;
+const IMAGES_MAX_COUNT = 4;
 
 // Cross-checks between the top-level images map and the questions that may
 // reference it. Runs in judgeHandler before any request so malformed
 // images/question combinations return the documented fallback error. Images
 // are accepted only for noul/choice questions: each image must be referenced
-// by at least one such question as <name> in instructions, and score/box
+// by at least one such question as <name> in instructions, and score
 // questions over images are rejected outright.
 export function validateImages(questions, images) {
   const imageNames = images && typeof images === "object" ? Object.keys(images) : [];
   if (imageNames.length === 0) return;
   const specs = Object.values(questions ?? {});
   for (const spec of specs) {
-    if (spec?.type === "score" || spec?.type === "box") {
+    if (spec?.type === "score") {
       throw new Error(
-        `${spec.type} questions are not supported with images; only noul and choice questions may reference the images map`,
+        "score questions are not supported with images; only noul and choice questions may reference the images map",
       );
     }
   }
@@ -164,63 +166,109 @@ function jpegDimensions(buf) {
   return null;
 }
 
-// Read each image file path, enforce the size/format/dimension limits, and
-// return {name -> base64 bytes} for the request. Asset keys are sanitized to
-// [A-Za-z0-9_-] (anything else, or a sanitized collision, is rejected with a
+// WebP: RIFF container ("RIFF" at 0, "WEBP" at 8); the chunk fourcc at 12
+// selects the bitstream: "VP8 " lossy (14-bit LE dimensions after the 6-byte
+// start code), "VP8L" lossless (14-bit width-1/height-1 packed in 4 bytes at
+// 21), "VP8X" extended (24-bit LE width-1/height-1 at 24/27). Anything else
+// is not a decodable WebP here.
+function webpDimensions(buf) {
+  if (
+    buf.length < 12 ||
+    buf.subarray(0, 4).toString("ascii") !== "RIFF" ||
+    buf.subarray(8, 12).toString("ascii") !== "WEBP"
+  ) {
+    return null;
+  }
+  const fourcc = buf.subarray(12, 16).toString("ascii");
+  if (fourcc === "VP8 ") {
+    if (buf.length < 30 || buf[23] !== 0x9d || buf[24] !== 0x01 || buf[25] !== 0x2a) return null;
+    return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+  }
+  if (fourcc === "VP8L" && buf.length >= 25) {
+    const bits = buf.readUInt32LE(21);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+  }
+  if (fourcc === "VP8X" && buf.length >= 30) {
+    return { width: buf.readUIntLE(24, 3) + 1, height: buf.readUIntLE(27, 3) + 1 };
+  }
+  return null;
+}
+
+// Read each image file path, enforce the Cloudflare-documented limits (4 MiB
+// and 16 megapixels per image, 8 MiB total, max 4 images), and return
+// {name -> {mime, base64}} for the request. The count cap and the 8 MiB total
+// are checked from file stats before any file is read. Asset keys are
+// sanitized to [A-Za-z0-9_-] (anything else is rejected with a
 // caller-visible hint); every failure throws with a clear message so
 // judgeHandler lands it in the fallback envelope.
 export function loadImagesFromPaths(images) {
   const imageNames = images && typeof images === "object" ? Object.keys(images) : [];
-  const out = {};
   for (const name of imageNames) {
-    const sanitized = name.replace(/[^A-Za-z0-9_-]/g, "_");
-    if (sanitized !== name) {
+    if (name.replace(/[^A-Za-z0-9_-]/g, "_") !== name) {
       throw new Error(
         `images map key "${name}" contains characters outside [A-Za-z0-9_-]; rename the asset key`,
       );
     }
-    if (sanitized in out) {
-      throw new Error(`images map key "${name}" collides with an existing asset key after sanitization`);
-    }
-    const path = images[name];
-    if (typeof path !== "string" || path === "") {
+    if (typeof images[name] !== "string" || images[name] === "") {
       throw new Error(`images map entry "${name}" must be a local file path string`);
     }
+  }
+  // Stat every file before reading any: the 8 MiB total cap fires first (so a
+  // large set is rejected without reading anything), then the count cap, then
+  // any stat failure recorded along the way.
+  let totalBytes = 0;
+  let statError = null;
+  for (const name of imageNames) {
     let stats;
     try {
-      stats = statSync(path);
+      stats = statSync(images[name]);
+      if (!stats.isFile()) throw new Error("not a regular file");
     } catch {
-      throw new Error(`images map entry "${name}": file not readable at the given path`);
-    }
-    if (!stats.isFile()) {
-      throw new Error(`images map entry "${name}": path is not a regular file`);
+      statError ??= new Error(`images map entry "${name}": file not readable at the given path`);
+      continue;
     }
     if (stats.size > IMAGE_MAX_BYTES) {
       throw new Error(
-        `images map entry "${name}" exceeds the 16 MiB file limit (${stats.size} bytes)`,
+        `images map entry "${name}" exceeds the 4 MiB per-image limit (${stats.size} bytes)`,
       );
     }
+    totalBytes += stats.size;
+  }
+  if (totalBytes > IMAGES_TOTAL_MAX_BYTES) {
+    throw new Error(
+      `images exceed the 8 MiB total limit (${totalBytes} bytes across ${imageNames.length} images); use smaller images`,
+    );
+  }
+  if (imageNames.length > IMAGES_MAX_COUNT) {
+    throw new Error(
+      `images map accepts at most ${IMAGES_MAX_COUNT} images per request; got ${imageNames.length}`,
+    );
+  }
+  if (statError !== null) throw statError;
+  const MIME_BY_MAGIC = [
+    [0x89, "image/png", pngDimensions],
+    [0xff, "image/jpeg", jpegDimensions],
+    [0x52, "image/webp", webpDimensions],
+  ];
+  const out = {};
+  for (const name of imageNames) {
     let buf;
     try {
-      buf = readFileSync(path);
+      buf = readFileSync(images[name]);
     } catch {
       throw new Error(`images map entry "${name}": file not readable at the given path`);
     }
-    const dims = buf[0] === 0x89 ? pngDimensions(buf) : jpegDimensions(buf);
+    const entry = MIME_BY_MAGIC.find(([magic]) => buf[0] === magic);
+    const dims = entry ? entry[2](buf) : null;
     if (!dims) {
-      throw new Error(`images map entry "${name}" is not a PNG or JPEG file`);
+      throw new Error(`images map entry "${name}" is not a PNG, JPEG, or WebP file`);
     }
-    if (
-      dims.width < IMAGE_MIN_DIM ||
-      dims.height < IMAGE_MIN_DIM ||
-      dims.width > IMAGE_MAX_DIM ||
-      dims.height > IMAGE_MAX_DIM
-    ) {
+    if (dims.width * dims.height > IMAGE_MAX_PIXELS) {
       throw new Error(
-        `images map entry "${name}" is ${dims.width}x${dims.height}; images must be 256-1568 px per side`,
+        `images map entry "${name}" is ${dims.width}x${dims.height}; images must be at most 16 megapixels`,
       );
     }
-    out[sanitized] = buf.toString("base64");
+    out[name] = { mime: entry[1], base64: buf.toString("base64") };
   }
   return out;
 }

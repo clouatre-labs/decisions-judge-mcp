@@ -74,7 +74,6 @@ const README_EXAMPLE_RESPONSE = {
 // Environment variables unrelated to the clef provider. Scrubbed from the
 // child env so the demo scenes are deterministic.
 const PROVIDER_ENV_KEYS = [
-  "JUDGE_PROVIDER",
   "CLOUDFLARE_API_TOKEN",
   "CLOUDFLARE_ACCOUNT_ID",
 ];
@@ -83,7 +82,6 @@ const PROVIDER_ENV_KEYS = [
 // outage-scene judge call is rejected before any request, so they are never
 // used on the network.
 const DUMMY_CLEF_ENV = {
-  JUDGE_PROVIDER: "clef",
   CLOUDFLARE_API_TOKEN: "demo-dummy-token",
   CLOUDFLARE_ACCOUNT_ID: "0".repeat(32),
 };

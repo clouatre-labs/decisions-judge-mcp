@@ -11,7 +11,7 @@
 
 Powered by [Cloudflare's Clef decision model](https://developers.cloudflare.com/workers-ai/models/clef/) via Workers AI, with a fallback envelope that never blocks. Further reading on decision-model patterns, from the author's [blog](https://clouatre.ca/blog/).
 
-> **Breaking change:** `JUDGE_PROVIDER` now accepts only `clef` (its default; previously `typesafe-api` or `cloudflare-workers-ai`), and the `TYPESAFE_API_KEY`, `TYPESAFE_DEFAULT_MODEL`, and `TYPESAFE_LONG_CONTEXT` variables are removed. Configure the two Cloudflare variables below instead.
+> **Breaking change:** the server is clef-only: the `JUDGE_PROVIDER` variable is no longer read (any value, including `typesafe-api` or `cloudflare-workers-ai`, is ignored), and the `TYPESAFE_API_KEY`, `TYPESAFE_DEFAULT_MODEL`, and `TYPESAFE_LONG_CONTEXT` variables are removed. Configure the two Cloudflare variables below instead.
 
 ## Get started
 
@@ -119,11 +119,10 @@ npx -y decisions-judge-mcp@1.3.0    # pinned, for supply-chain reproducibility
 
 ## Configuration
 
-- **`JUDGE_PROVIDER`** (default `clef`): provider selector; only `clef` is accepted. Read once at startup.
-- **`CLOUDFLARE_API_TOKEN`** (required): a Cloudflare token with `Account -> Workers AI -> Edit` permission. Retry on rate limits (429) and transport errors is built in (2 retries, 500ms backoff); auth (401/403) fails fast.
+- **`CLOUDFLARE_API_TOKEN`** (required): a Cloudflare token with `Account -> Workers AI -> Edit` permission. Retry on rate limits (429) and transport errors is built in (2 retries; the 429 `Retry-After` header is honored when present, with 500ms linear backoff otherwise); auth (401/403) fails fast.
 - **`CLOUDFLARE_ACCOUNT_ID`** (required): the 32-character hex Cloudflare account id.
 
-Invalid `JUDGE_PROVIDER` values, or missing/malformed Cloudflare variables, fail fast at startup (non-zero exit naming the offending variable).
+Missing or malformed Cloudflare variables fail fast at startup (non-zero exit naming the offending variable). The legacy `JUDGE_PROVIDER` variable is ignored: clef is the only backend.
 
 ## MCP client configuration
 
@@ -153,7 +152,7 @@ mcp:
 
 ## Tool reference: `judge`
 
-Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, max 60000), `model` (optional override; defaults to `clef` and accepts only `clef` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope), and `images` (optional map of asset name → local image file path, see below).
+Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, 1-60000 ms; defaults to 60000), `model` (optional override; defaults to `clef` and accepts only `clef` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope), and `images` (optional map of asset name → local image file path, see below).
 
 Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
 
@@ -165,7 +164,7 @@ Instructions and criteria values accept either plain strings or arbitrary JSON s
 
 ### Image-backed noul and choice questions (preview)
 
-The optional `images` map enables image-backed `noul` and `choice` questions. Each entry maps an asset name to a local PNG or JPEG file path; the server reads the file and validates it (PNG/JPEG magic bytes, 256-1568 px per side, max 16 MiB) before base64-encoding it for the API. Reference an asset as `<name>` in `noul`/`choice` instructions; every image must be referenced by at least one such question, and `score`/`box` questions over images are rejected. Clef accepts at most 4 images per request (a larger set is rejected before any request); Clef's own per-image and request body size limits are lower than the server's 16 MiB file cap, so an oversized image surfaces as a Cloudflare API error in the fallback envelope. Preview status: the contract may change; the model accuracy rubric it ships behind is recorded in `docs/audit/2026-11-24-image-rubric-rerun.md`.
+The optional `images` map enables image-backed `noul` and `choice` questions. Each entry maps an asset name to a local PNG, JPEG, or WebP file path; the server reads the file and validates it against Cloudflare's documented Clef limits (PNG/JPEG/WebP, max 4 MiB and 16 megapixels per image, 8 MiB total decoded, at most 4 images per request) before sending it as a data URL. The per-image, total-size, and count caps are checked from file stats before any file is read, so an oversized set is rejected locally. Reference an asset as `<name>` in `noul`/`choice` instructions; every image must be referenced by at least one such question, and `score` questions over images are rejected. Preview status: the contract may change; the model accuracy rubric it ships behind is recorded in `docs/audit/2026-11-24-image-rubric-rerun.md`.
 
 ```jsonc
 {
@@ -248,7 +247,7 @@ Fill in the state and send it to the judge tool.
 
 ## Providers
 
-The judge runs on Cloudflare's Clef decision model through Workers AI (default `@cf/cloudflare/clef`, a rolling alias with no version pin; a `clef` or `clef-flash` `model` override selects the same family, and any other value is rejected before the request with a fallback envelope). It requires the two Cloudflare variables above; error strings are scrubbed of the token and account id before reaching the caller.
+The judge runs on Cloudflare's Clef decision model through Workers AI (default `@cf/cloudflare/clef`, a rolling alias with no version pin; a `clef` or `clef-flash` `model` override selects the same family, and any other value is rejected before the request with a fallback envelope). Prefer `clef` for large state: `clef-flash` has a 24K-token context and silently truncates oversized state, so a decision may be made on partial input. It requires the two Cloudflare variables above; error strings are scrubbed of the token and account id before reaching the caller.
 
 ## Development
 

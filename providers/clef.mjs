@@ -5,36 +5,29 @@
 // selector ("clef" or "clef-flash"). Only clef | clef-flash (also accepted
 // in their @cf/cloudflare/<id> forms) are accepted as a model override;
 // anything else is rejected before the request. `images` is an array of at
-// most 4 entries {content_type, base64}, present only when images are
-// supplied. The response is unwrapped from result.{answers, model, usage}.
-// Clef is a rolling alias with no version pin.
+// most 4 data-URL strings (data:image/<fmt>;base64,...), present only when
+// images are supplied. The response is unwrapped from
+// result.{answers, model, usage}. Clef is a rolling alias with no version pin.
 //
 // Minimal retry policy: only 429 and transport errors are retried; auth
-// (401/403) and other 4xx fail fast. Abort-aware via AbortSignal.any
-// composing the caller's signal and the timeout_ms cap.
+// (401/403) and other 4xx fail fast. Retry-After on 429 is honored (seconds
+// or HTTP-date, clamped) with linear backoff as the fallback. Abort-aware via
+// AbortSignal.any composing the caller's signal and the timeout_ms cap
+// (default 60000ms). The serialized request body is capped at 13 MiB before
+// any fetch (Cloudflare's documented request limit).
 //
 // Any surfaced error string is scrubbed of the token and account id values
 // before reaching the caller.
 
+import { setTimeout as sleep } from "node:timers/promises";
+
 const RETRY_LIMIT = 2;
 const BACKOFF_MS = 500;
+const RETRY_AFTER_MAX_MS = 10_000;
+export const DEFAULT_TIMEOUT_MS = 60_000;
+const MAX_BODY_BYTES = 13_631_488; // 13 MiB
 
 export const DEFAULT_MODEL = "@cf/cloudflare/clef";
-
-// Provider-conditional pre-dispatch validation: Clef's strict request schema
-// rejects criteria keys on noul questions (HTTP 422), so the rejection
-// happens here, before any request, with a fix hint naming the offending
-// question. Criteria values are never echoed back -- the hint names the
-// question and the remedy only. Returns the first error's message, or null
-// when every spec is acceptable to Clef.
-export function validateNoulCriteria(questions) {
-  for (const [name, spec] of Object.entries(questions ?? {})) {
-    if (spec?.type === "noul" && spec.criteria !== undefined && spec.criteria !== null) {
-      return `questions.${name}: noul question carries "criteria", which the clef provider rejects (HTTP 422); move the criteria text into "instructions"`;
-    }
-  }
-  return null;
-}
 
 // Resolve a model override to the URL route and the required body selector
 // for the Clef family. Throws before any request for anything else.
@@ -88,30 +81,26 @@ function isPlainObject(value) {
   return Object.prototype.toString.call(value) === "[object Object]";
 }
 
-// Clef accepts at most 4 images per request.
-const MAX_IMAGES = 4;
-
-// Map the first byte of the decoded image to a MIME type. The server already
-// validates PNG/JPEG magic bytes, so anything else is a programming error.
-function cfImageContentType(firstByte) {
-  if (firstByte === 0x89) return "image/png";
-  if (firstByte === 0xff) return "image/jpeg";
-  throw new Error("cloudflare provider supports PNG and JPEG images only");
-}
-
-// Build the Clef `images` array from the server-encoded {name: base64} map, in
-// map key order. The 4-image cap is enforced here, before any request, so an
-// oversized set never reaches the API (issue #163).
+// Build the Clef `images` array: data-URL strings in map key order, straight
+// from the loader's {mime, base64} output (no re-decode).
 function buildClefImages(images) {
   if (!images || typeof images !== "object") return [];
-  const names = Object.keys(images);
-  if (names.length > MAX_IMAGES) {
-    throw new Error(`cloudflare provider accepts at most ${MAX_IMAGES} images per request; got ${names.length}`);
+  return Object.keys(images).map((name) => `data:${images[name].mime};base64,${images[name].base64}`);
+}
+
+// Retry-After from a 429 response: integer seconds or an HTTP-date. Returns
+// the wait in ms clamped to the retry budget, or null when absent/unparsable.
+function retryAfterMs(value, now = Date.now()) {
+  if (typeof value !== "string" || value === "") return null;
+  const seconds = Number(value);
+  if (Number.isInteger(seconds) && seconds >= 0) {
+    return Math.min(seconds * 1000, RETRY_AFTER_MAX_MS);
   }
-  return names.map((name) => {
-    const decoded = Buffer.from(String(images[name]), "base64");
-    return { content_type: cfImageContentType(decoded[0]), base64: images[name] };
-  });
+  const date = Date.parse(value);
+  if (!Number.isNaN(date)) {
+    return Math.min(Math.max(date - now, 0), RETRY_AFTER_MAX_MS);
+  }
+  return null;
 }
 
 export async function clefJudge({ state, questions, images, model, timeout_ms, signal }) {
@@ -124,9 +113,10 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
   const redact = (text) => redactSecrets(text, [token, accountId]);
 
   // Compose caller disconnect and the per-request timeout into one signal;
-  // either input may be undefined (AbortSignal.timeout only when a cap is set).
+  // either input may be undefined. The timeout cap always applies (default
+  // 60000ms), so a stalled Cloudflare request can never wait forever.
   const sig = AbortSignal.any(
-    [signal, timeout_ms ? AbortSignal.timeout(timeout_ms) : undefined].filter(Boolean),
+    [signal, AbortSignal.timeout(timeout_ms ?? DEFAULT_TIMEOUT_MS)].filter(Boolean),
   );
   const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${route}`;
   const body = JSON.stringify({
@@ -135,25 +125,20 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
     questions,
     ...(clefImages.length > 0 ? { images: clefImages } : {}),
   });
+  if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) {
+    throw new Error(
+      `request body exceeds the 13 MiB cloudflare limit (${Buffer.byteLength(body, "utf8")} bytes); shrink state or images`,
+    );
+  }
   let lastErr = null;
+  let lastWaitMs = BACKOFF_MS;
   for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
     if (attempt > 0) {
-      let t;
-      let rejectAbort;
-      const onBackoffAbort = () => {
-        clearTimeout(t);
-        rejectAbort?.(new Error("request aborted"));
-      };
-      try {
-        await new Promise((resolve, reject) => {
-          rejectAbort = reject;
-          t = setTimeout(resolve, BACKOFF_MS * attempt);
-          sig.addEventListener("abort", onBackoffAbort, { once: true });
-        });
-      } finally {
-        sig.removeEventListener("abort", onBackoffAbort);
-      }
-      if (sig.aborted) throw new Error("request aborted");
+      // Signal-aware wait: AbortSignal.any + timers/promises aborts the
+      // backoff promptly on caller disconnect or timeout.
+      await sleep(lastWaitMs, undefined, { signal: sig }).catch(() => {
+        throw new Error("request aborted");
+      });
     }
     let res;
     try {
@@ -169,10 +154,12 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
     } catch (err) {
       if (sig.aborted) throw err;
       lastErr = err;
+      lastWaitMs = BACKOFF_MS * (attempt + 1);
       continue;
     }
     if (res.status === 429 && attempt < RETRY_LIMIT) {
-      // Consume/cancel the 429 body before backing off.
+      // Consume/cancel the 429 body before backing off; honor Retry-After
+      // (seconds or HTTP-date, clamped) when present.
       try {
         await res.arrayBuffer();
       } catch {
@@ -180,6 +167,7 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
       }
       lastErr = new Error("cloudflare rate limited");
       lastErr.status = res.status;
+      lastWaitMs = retryAfterMs(res.headers?.get("retry-after")) ?? BACKOFF_MS * (attempt + 1);
       continue;
     }
     let parsed = null;
