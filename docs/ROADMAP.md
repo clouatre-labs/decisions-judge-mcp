@@ -3,7 +3,7 @@
 Where decisions-judge-mcp has been and where it is going. Shipped work is
 grounded in the release history; upcoming direction reflects open issues.
 
-## Released (v1.0.0 – v1.9.0)
+## Released (v1.0.0 – v2.0.0)
 
 - **v1.0.x – v1.1.x** — Core `judge` tool over stdio: one request answers
   typed questions (`noul` yes/no probability, `choice`, `score`) about JSON
@@ -40,17 +40,22 @@ grounded in the release history; upcoming direction reflects open issues.
   diagnostics on stderr and via MCP logging (#192), and the opt-in
   `TYPESAFE_LONG_CONTEXT` danger-zone flag unlocking the 262k-token context
   on jev 1.13/1.14 (#194).
+- **v2.0.0** — Clef-only consolidation: the typesafe provider, `@typesafe-ai/sdk`,
+  and the typesafe-centric naming removed; provider-neutral helpers moved to
+  `core.mjs` and the provider renamed `providers/clef.mjs` (#204). Hardening:
+  `JUDGE_PROVIDER` no longer read or validated, a default 60s timeout, and
+  Retry-After-aware 429 backoff (#210). Image contract aligned with Cloudflare's
+  current Clef docs (PNG/JPEG/WebP, 4 MiB and 16 MP per image, 8 MiB total,
+  13 MiB request body) with images sent as documented data URLs (#210); noul
+  questions now require `instructions`, with the schema wording matched (#211).
 
 ## Upcoming
 
-- **Stabilize image-backed questions** — graduate the v1.8.0 preview of the
-  `images` asset map out of preview once more real-world usage confirms the
-  rubric results.
 - **Third judge provider** — evaluate the OpenAI Decisions API as an
-  additional backend behind the same provider interface (#96).
+  additional backend (#96).
 - **Clef-omni evaluation** — Cloudflare added Clef-omni (text/image/audio/
-  video, 2026-10); add it to the cloudflare provider allowlist only if
-  multimodal judging beyond images becomes a real need.
+  video, 2026-10-09); extend the clef provider only if multimodal judging
+  beyond images becomes a real need.
 - **Supply-chain hygiene** — keep the OpenSSF Best Practices badge
   current.
 - **Keep it small** — no new transports or surfaces planned; future work
