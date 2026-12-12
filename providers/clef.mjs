@@ -2,8 +2,8 @@
 //
 // POST /client/v4/accounts/{id}/ai/run/@cf/cloudflare/clef with a flat body
 // {model, state, questions[, images]}, where `model` is the required body
-// selector ("clef" or "clef-flash"). Only clef | clef-flash (also accepted
-// in their @cf/cloudflare/<id> forms) are accepted as a model override;
+// selector ("clef", "clef-2" or "clef-flash"). Only clef | clef-2 | clef-flash (also accepted
+// as full @cf/cloudflare/<id> forms) are accepted as a model override;
 // anything else is rejected before the request. `images` is an array of at
 // most 4 data-URL strings (data:image/<fmt>;base64,...), present only when
 // images are supplied. The response is unwrapped from
@@ -37,10 +37,13 @@ export function resolveModel(model) {
   if (model === undefined || model === "clef" || model === "@cf/cloudflare/clef") {
     return { route: DEFAULT_MODEL, selector: "clef" };
   }
+  if (model === "clef-2" || model === "@cf/cloudflare/clef-2") {
+    return { route: "@cf/cloudflare/clef-2", selector: "clef-2" };
+  }
   if (model === "clef-flash" || model === "@cf/cloudflare/clef-flash") {
     return { route: "@cf/cloudflare/clef-flash", selector: "clef-flash" };
   }
-  throw new Error(`cloudflare provider model must be "clef" or "clef-flash" (got "${model}")`);
+  throw new Error(`cloudflare provider model must be "clef", "clef-2" or "clef-flash" (got "${model}")`);
 }
 
 // Replace any occurrence of the token or account id values in an error string
