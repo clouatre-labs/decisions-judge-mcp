@@ -28,7 +28,11 @@ import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
-import { cloudflareJudge, CF_DEFAULT_MODEL } from "./providers/cloudflare-workers-ai.mjs";
+import {
+  cloudflareJudge,
+  CF_DEFAULT_MODEL,
+  validateQuestionsForCf,
+} from "./providers/cloudflare-workers-ai.mjs";
 import { REGISTERED_PROMPTS } from "./prompts.mjs";
 import { questionsSchema } from "./schema.mjs";
 import {
@@ -213,6 +217,18 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
     const result = fallbackEnvelope(invalid);
     emitDiagnostics(result);
     return result;
+  }
+  // Issue #202: the clef request schema rejects criteria keys on noul
+  // questions (HTTP 422 server-side), so reject here, before any request,
+  // with a fix hint naming the offending question. The typesafe-api provider
+  // accepts that shape and is untouched.
+  if (provider === "cloudflare-workers-ai") {
+    const cfInvalid = validateQuestionsForCf(cleanQuestions);
+    if (cfInvalid) {
+      const result = fallbackEnvelope(cfInvalid);
+      emitDiagnostics(result);
+      return result;
+    }
   }
   // Serialize once and measure UTF-8 bytes (Buffer.byteLength), not UTF-16
   // code units, so non-ASCII payloads cannot slip past the cap.
