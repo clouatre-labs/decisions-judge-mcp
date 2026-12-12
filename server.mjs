@@ -44,7 +44,7 @@ if (!/^[a-f0-9]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID ?? "")) {
 }
 
 // Question specs live in schema.mjs so aptu.dev imports the same definitions.
-const modelDescription = "Optional model override: clef, clef-2 or clef-flash; default clef.";
+const modelDescription = "Optional model override: clef, clef-2 or clef-flash; default clef, or the JUDGE_MODEL environment variable when set.";
 
 const inputSchema = z.object({
   state: z

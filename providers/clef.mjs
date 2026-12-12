@@ -109,7 +109,10 @@ function retryAfterMs(value, now = Date.now()) {
 }
 
 export async function clefJudge({ state, questions, images, model, timeout_ms, signal }) {
-  const { route, selector } = resolveModel(model);
+  // Request-level model wins; otherwise JUDGE_MODEL provides a deployment
+  // default; otherwise clef. Unknown values are rejected before any request.
+  const selected = model ?? process.env.JUDGE_MODEL;
+  const { route, selector } = resolveModel(selected);
   const clefImages = buildClefImages(images);
   // Env is validated once at server startup; here the values are only used.
   const token = process.env.CLOUDFLARE_API_TOKEN;
