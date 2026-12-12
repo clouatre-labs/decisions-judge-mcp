@@ -8,7 +8,7 @@
 // (deterministic, offline, no cost). A live API call runs only when both
 // DEMO_LIVE=1 and CLOUDFLARE_API_TOKEN are set in the environment.
 // Never echoes environment values. Node >= 22, no dependencies.
-import { spawn } from "node:child_process";
+import { startServer } from "./lib/stdio-client.mjs";
 
 const TIMEOUT_MS = 15_000;
 
@@ -100,117 +100,51 @@ const OUTAGE_ARGS = {
 };
 
 // Spawn server.mjs and run one judge tools/call over MCP stdio, returning the
-// parsed JSON payload from the tool's text content.
-function runJudge({ judgeArguments, childEnv }) {
-  return new Promise((resolve, reject) => {
-    const env = { ...process.env };
-    for (const key of PROVIDER_ENV_KEYS) delete env[key];
-    Object.assign(env, childEnv);
-    const child = spawn(process.execPath, ["server.mjs"], {
-      stdio: ["pipe", "pipe", "pipe"],
-      env,
+// parsed JSON payload from the tool's text content. Uses the shared stdio
+// test client (same helper as the smoke scripts) for spawn, framing, and
+// request/response handling.
+async function runJudge({ judgeArguments, childEnv }) {
+  const env = { ...process.env };
+  for (const key of PROVIDER_ENV_KEYS) delete env[key];
+  Object.assign(env, childEnv);
+  const server = await startServer({ env, timeoutMs: TIMEOUT_MS, captureStderr: true });
+  try {
+    // Arrange: initialize handshake.
+    const init = await server.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "demo", version: "0.0.0" },
     });
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error("server did not respond in time"));
-    }, TIMEOUT_MS);
-    let stderr = "";
-    child.stderr.on("data", (c) => {
-      stderr += c;
+    if (!init.result?.serverInfo?.name) {
+      throw new Error("initialize handshake failed");
+    }
+    server.notify("notifications/initialized");
+    // Act: one judge tools/call; the payload is the tool's text content.
+    const res = await server.request("tools/call", {
+      name: "judge",
+      arguments: judgeArguments,
     });
-    let buffer = "";
-    child.stdout.on("data", (chunk) => {
-      buffer += chunk;
-      // MCP stdio framing: newline-delimited JSON messages.
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        let msg;
-        try {
-          msg = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (msg.id === 1 && msg.result) {
-          // MCP protocol: notify the server that initialization finished.
-          child.stdin.write(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              method: "notifications/initialized",
-            }) + "\n",
-          );
-          child.stdin.write(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: 2,
-              method: "tools/call",
-              params: { name: "judge", arguments: judgeArguments },
-            }) + "\n",
-          );
-        } else if (msg.id === 2) {
-          const fail = (err) => {
-            clearTimeout(timer);
-            child.kill("SIGKILL");
-            reject(new Error(err));
-          };
-          if (
-            !msg.result ||
-            typeof msg.result !== "object" ||
-            msg.error !== undefined
-          ) {
-            fail(
-              msg.error
-                ? `tool call failed: ${JSON.stringify(msg.error)}`
-                : "malformed tool response",
-            );
-            return;
-          }
-          const text = msg.result.content?.[0]?.text;
-          if (typeof text !== "string") {
-            fail("malformed tool response: missing content text");
-            return;
-          }
-          let payload;
-          try {
-            payload = JSON.parse(text);
-          } catch {
-            fail("unexpected tool output");
-            return;
-          }
-          if (typeof payload !== "object" || payload === null) {
-            fail("unexpected tool output: not an object");
-            return;
-          }
-          clearTimeout(timer);
-          child.kill("SIGKILL");
-          resolve(payload);
-        }
-      }
-    });
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on("exit", (code) => {
-      if (code !== null && code !== 0 && code !== 137) {
-        clearTimeout(timer);
-        reject(new Error(`server exited early (${code}): ${stderr.trim()}`));
-      }
-    });
-    child.stdin.write(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: "2025-11-25",
-          capabilities: {},
-          clientInfo: { name: "demo", version: "0.0.0" },
-        },
-      }) + "\n",
-    );
-  });
+    if (res.error !== undefined) {
+      throw new Error(`tool call failed: ${JSON.stringify(res.error)}`);
+    }
+    const text = res.result?.content?.[0]?.text;
+    if (typeof text !== "string") {
+      throw new Error("malformed tool response: missing content text");
+    }
+    let payload;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw new Error("unexpected tool output");
+    }
+    if (typeof payload !== "object" || payload === null) {
+      throw new Error("unexpected tool output: not an object");
+    }
+    return payload;
+  } finally {
+    // The demo kills the child so VHS scenes never wait on stdin close.
+    server.child.kill("SIGKILL");
+  }
 }
 
 // Scene 1: fixture-first. Live call only on explicit DEMO_LIVE=1 opt-in.
