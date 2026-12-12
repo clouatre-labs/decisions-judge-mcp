@@ -21,13 +21,11 @@ import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
-import { clefJudge } from "./providers/clef.mjs";
+import { dispatchClef } from "./providers/clef.mjs";
 import { REGISTERED_PROMPTS } from "./prompts.mjs";
 import { questionsSchema } from "./schema.mjs";
 import {
-  envelope,
   fallbackEnvelope,
-  fallbackFrom,
   loadImagesFromPaths,
   validateImages,
   validateQuestions,
@@ -175,30 +173,12 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
     emitDiagnostics(result);
     return result;
   }
-  const result = await clefDispatch(
+  const result = await dispatchClef(
     { state: cleanState, questions: cleanQuestions, images: encodedImages, timeout_ms, model },
     ctx,
   );
   emitDiagnostics(result);
   return result;
-}
-
-// Clef path: flat {state, questions} body via clefJudge. Any failure lands in
-// the fallback envelope.
-async function clefDispatch(args, ctx) {
-  try {
-    const payload = await clefJudge({
-      state: args.state,
-      questions: args.questions,
-      images: args.images,
-      model: args.model,
-      timeout_ms: args.timeout_ms,
-      signal: ctx?.signal,
-    });
-    return envelope(payload);
-  } catch (err) {
-    return fallbackFrom(err, "clef request failed");
-  }
 }
 
 // Build the McpServer with the judge tool registered.

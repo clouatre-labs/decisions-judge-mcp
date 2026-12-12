@@ -21,6 +21,8 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { envelope, fallbackFrom } from "../core.mjs";
+
 const RETRY_LIMIT = 2;
 const BACKOFF_MS = 500;
 const RETRY_AFTER_MAX_MS = 10_000;
@@ -200,4 +202,24 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
     };
   }
   throw lastErr ?? new Error("cloudflare request failed");
+}
+
+// Dispatch path shared by the judge handler: wires the MCP request's abort
+// signal (ctx.mcpReq.signal in SDK v2) into clefJudge and maps any failure
+// into the fallback envelope. Any surfaced error string is scrubbed of the
+// token and account id values before reaching the caller.
+export async function dispatchClef(args, ctx) {
+  try {
+    const payload = await clefJudge({
+      state: args.state,
+      questions: args.questions,
+      images: args.images,
+      model: args.model,
+      timeout_ms: args.timeout_ms,
+      signal: ctx?.mcpReq?.signal,
+    });
+    return envelope(payload);
+  } catch (err) {
+    return fallbackFrom(err, "clef request failed");
+  }
 }
