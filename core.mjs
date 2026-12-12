@@ -1,59 +1,11 @@
-// Typesafe API provider for the judge tool (default backend).
-//
-// Sends application state plus typed questions (noul / choice / score) to the
-// TypeSafe System One API in a single request and returns the raw typed
-// answers plus model/usage metadata. Retries, timeouts, and model resolution
-// (pinned by DEFAULT_MODEL) are owned by @typesafe-ai/sdk. Client disconnects abort the
-// in-flight request. Auth: the SDK resolves TYPESAFE_API_KEY from the
-// environment.
-//
-// Any failure returns { fallback: true, error: "..." } -- never blocks.
+// Provider-neutral helpers shared by the judge server: MCP envelope
+// construction, fallback envelopes, and pre-dispatch validation of question
+// specs and image inputs. No network, no provider imports.
 
-import {
-  Image,
-  RateLimitError,
-  TypeSafeClient,
-  choice,
-  noul,
-  score,
-} from "@typesafe-ai/sdk";
 import { readFileSync, statSync } from "node:fs";
 
-// Default model for the TypeSafe path when the caller passes no `model`.
-// Bumping is a manual responsibility. Automated Renovate upgrades were
-// investigated and rejected: GET /v1/models is account-scoped and
-// Bearer-authed (it answers "what can this account use", not "what versions
-// exist"), and docs.typesafe.ai/models.md lists versions only in prose,
-// which no Renovate custom datasource format parses. If TypeSafe publishes
-// a machine-readable version feed (typesafe-ai/typesafe-sdk-js#22), a
-// customDatasources rule makes this automatic.
-// Caller model overrides always win over the default; TYPESAFE_DEFAULT_MODEL
-// (read once at module load) overrides the pinned default on this typesafe
-// path only -- the Cloudflare CF_DEFAULT_MODEL pin is unaffected, and there
-// is deliberately no floor check on the env value.
-export const DEFAULT_MODEL = process.env.TYPESAFE_DEFAULT_MODEL || "jev-1.14.0";
-
-// Opt-in long-context danger-zone flag (read once at module load, same
-// pattern as TYPESAFE_DEFAULT_MODEL): when true/1, judge requests carry
-// TypeSafe-Danger-Zone-Long-Context: true, unlocking the 262k-token
-// context on jev 1.13/1.14 (docs.typesafe.ai/models.md). Typesafe-api
-// path only; unset or any other value sends no header.
-const LONG_CONTEXT = /^(true|1)$/i.test(process.env.TYPESAFE_LONG_CONTEXT ?? "");
-
-// Single lazily-created client for the process lifetime, relying on the SDK's
-// default retry policy (408/429/5xx with Retry-After respected). logLevel
-// "off" keeps stdout clean for stdio MCP framing.
-let client;
-function getClient() {
-  if (!client) client = new TypeSafeClient({ logLevel: "off" });
-  return client;
-}
-
-// Rate-limit test used by fallbackFrom: only 429 maps to RateLimitError in
-// the SDK; 529 arrives as a generic error with .status, so the status checks
-// are load-bearing.
 export function isRateLimit(err) {
-  return err instanceof RateLimitError || err?.status === 429 || err?.status === 529;
+  return err?.status === 429 || err?.status === 529;
 }
 
 export function envelope(payload) {
@@ -70,9 +22,9 @@ export function fallbackEnvelope(error) {
 }
 
 // Build a fallback envelope from a thrown value: prefer err.message, else the
-// default message; rate limits (RateLimitError or status 429/529) get
-// actionable retry-soon text (with the server's retryAfterMs when provided);
-// other API errors append " (HTTP N)" when err.status is a number.
+// default message; rate limits (status 429/529) get actionable retry-soon
+// text (with the server's retryAfterMs when provided); other API errors
+// append " (HTTP N)" when err.status is a number.
 export function fallbackFrom(err, defaultMessage) {
   if (isRateLimit(err)) {
     let message = "rate limited - retry shortly";
@@ -85,7 +37,7 @@ export function fallbackFrom(err, defaultMessage) {
   return fallbackEnvelope(message);
 }
 
-// Criteria checks shared by both provider paths. Runs before any question
+// Criteria checks shared by all judge requests. Runs before any question
 // construction so malformed questions return the documented fallback error
 // (never an API request).
 export function validateQuestionSpec(spec, name) {
@@ -123,9 +75,9 @@ export function validateQuestionSpec(spec, name) {
   }
 }
 
-// Validates every question spec once, before provider dispatch, so both
-// providers return the same fix-hint fallback. Returns the first error's
-// message, or null when all specs are well formed.
+// Validates every question spec once, before provider dispatch, so the judge
+// returns the same fix-hint fallback. Returns the first error's message, or
+// null when all specs are well formed.
 export function validateQuestions(questions) {
   for (const [name, spec] of Object.entries(questions ?? {})) {
     try {
@@ -137,8 +89,8 @@ export function validateQuestions(questions) {
   return null;
 }
 
-// Image asset limits (TypeSafe images API): PNG/JPEG only, 256-1568 px per
-// side, 16 MiB per file. Enforced by loadImagesFromPaths before any request.
+// Image asset limits: PNG/JPEG only, 256-1568 px per side, 16 MiB per file.
+// Enforced by loadImagesFromPaths before any request.
 const IMAGE_MAX_BYTES = 16 * 1024 * 1024;
 const IMAGE_MIN_DIM = 256;
 const IMAGE_MAX_DIM = 1568;
@@ -271,77 +223,4 @@ export function loadImagesFromPaths(images) {
     out[sanitized] = buf.toString("base64");
   }
   return out;
-}
-
-// Pure builder: specs are validated upstream by validateQuestions.
-function buildQuestion(spec, name) {
-  if (spec.type === "choice") {
-    return choice(spec.instructions, spec.criteria);
-  }
-  if (spec.type === "score") {
-    return score(spec.instructions, spec.criteria);
-  }
-  return noul(spec.instructions, spec.criteria);
-}
-
-// Typesafe path (default): builds the SDK question objects from specs that
-// judgeHandler already validated. Every provided image becomes an asset and
-// triggers the danger-zone header. Any failure lands in the fallback envelope.
-export async function typesafeJudge({ state, questions, images, timeout_ms, model }, ctx) {
-  let qmap;
-  try {
-    qmap = Object.fromEntries(
-      Object.entries(questions).map(([name, spec]) => [name, buildQuestion(spec, name)]),
-    );
-  } catch (err) {
-    return fallbackFrom(err, "question construction failed");
-  }
-  const request = { state, questions: qmap, model: model ?? DEFAULT_MODEL };
-  const imageNames = images && typeof images === "object" ? Object.keys(images) : [];
-  if (imageNames.length > 0) {
-    try {
-      request.assets = Object.fromEntries(
-        imageNames.map((name) => [name, Image.fromBase64(images[name])]),
-      );
-    } catch (err) {
-      return fallbackFrom(err, "image decoding failed");
-    }
-  }
-  // timeout_ms caps the WHOLE request (SDK retries included), not each
-  // retry attempt: compose it with any caller signal via AbortSignal.any
-  // (which tolerates zero or one signals). Single unconditional shape.
-  const options = {
-    signal: AbortSignal.any(
-      [ctx?.signal, timeout_ms ? AbortSignal.timeout(timeout_ms) : undefined].filter(Boolean),
-    ),
-  };
-  if (LONG_CONTEXT || imageNames.length > 0) {
-    options.headers = {};
-    if (LONG_CONTEXT) {
-      // Danger-zone opt-in: unlocks 262k-token context on jev 1.13/1.14.
-      options.headers["TypeSafe-Danger-Zone-Long-Context"] = "true";
-    }
-    if (imageNames.length > 0) {
-      // Required by the API for any request carrying image assets.
-      options.headers["TypeSafe-Danger-Zone-Images"] = "true";
-    }
-  }
-  try {
-    const result = await getClient().systemOne(request, options);
-    return envelope({
-      answers: result.answers,
-      model: result.model,
-      usage: result.usage,
-      fallback: false,
-    });
-  } catch (err) {
-    // Issue #191: max_tokens_exceeded is a deterministic 400 (input-context
-    // bound, and forwarded max_tokens is rejected) -- no retry; name the remedy.
-    if (typeof err?.message === "string" && err.message.includes("max_tokens_exceeded")) {
-      return fallbackEnvelope(
-        "400 max_tokens_exceeded: state or questions exceed the model context; reduce state size or question count (long-context support: TYPESAFE_LONG_CONTEXT)",
-      );
-    }
-    return fallbackFrom(err, "typesafe request failed");
-  }
 }

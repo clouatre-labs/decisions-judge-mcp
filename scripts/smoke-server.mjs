@@ -1,9 +1,15 @@
-// Smoke test for the MCP stdio server (no network, no API key): starts
-// server.mjs, performs the initialize handshake, lists tools and prompts,
-// calls the judge tool expecting a fallback envelope (keyless by design),
-// and calls it with invalid input expecting a tool error. Exits 0 on
-// success, non-zero on any failure or timeout.
+// Smoke test for the MCP stdio server (no network): starts server.mjs with
+// dummy clef credentials, performs the initialize handshake, lists tools and
+// prompts, calls the judge tool with a pre-dispatch-invalid noul question
+// expecting a fallback envelope, and calls it with invalid input expecting a
+// tool error. Exits 0 on success, non-zero on any failure or timeout.
 import { startServer } from "./lib/stdio-client.mjs";
+
+const CLEF_ENV = {
+  JUDGE_PROVIDER: "clef",
+  CLOUDFLARE_API_TOKEN: "smoke-test-token",
+  CLOUDFLARE_ACCOUNT_ID: "0".repeat(32),
+};
 
 let server;
 function fail(msg) {
@@ -14,7 +20,7 @@ function fail(msg) {
 
 try {
   server = await startServer({
-    env: { ...process.env, TYPESAFE_API_KEY: "" },
+    env: { ...process.env, ...CLEF_ENV },
     captureStderr: true,
     collectNotifications: true,
   });
@@ -34,17 +40,14 @@ try {
   if (!judge) fail("judge tool not advertised");
 
   // Assert: the description stays short (MCP guidance: 1-2 sentences) and the
-  // per-provider model contract and state shape live in the field descriptions.
+  // model contract and state shape live in the field descriptions.
   const desc = typeof judge.description === "string" ? judge.description : "";
   if (desc.length > 400) fail(`description is ${desc.length} chars; expected <= 400`);
-  if (/jev-1\.14\.0/.test(desc)) fail("description still names the typesafe-api default model");
+  if (/jev/i.test(desc)) fail("description still names a typesafe model");
   const props = judge.inputSchema?.properties ?? {};
   const modelDesc = String(props.model?.description ?? "");
-  if (!modelDesc.includes("clef-flash")) {
-    fail("model field description does not state the per-provider contract");
-  }
-  if (!modelDesc.includes(process.env.TYPESAFE_DEFAULT_MODEL || "jev-1.14.0")) {
-    fail("model field description does not name the resolved default model");
+  if (!modelDesc.includes("clef-flash") || !modelDesc.includes("default clef")) {
+    fail("model field description does not state the clef model contract");
   }
   if (!String(props.state?.description ?? "").includes("object or array")) {
     fail("state field description does not advise object-or-array state");
@@ -59,12 +62,18 @@ try {
     fail("images field description lacks the reference and score-exclusion rules");
   }
 
-  // Act: judge call without an API key must return a fallback envelope, not hang.
+  // Act: a noul question carrying criteria is rejected locally with a
+  // fallback envelope before any request is sent (dummy credentials; the
+  // validation gate fires before dispatch, so no network happens). The hint
+  // names the question and the remedy, never the criteria values.
   const ok = await server.request("tools/call", {
     name: "judge",
     arguments: {
       state: { build: "green" },
-      questions: { is_bug: { type: "noul", instructions: "Is this a defect?" } },
+      questions: {
+        is_bug: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
+        clean: { type: "noul", instructions: "Is this green?" },
+      },
     },
   });
   const text = ok.result?.content?.[0]?.text;
@@ -78,9 +87,15 @@ try {
   if (parsed.fallback !== true || typeof parsed.error !== "string") {
     fail(`expected fallback envelope, got: ${text.slice(0, 120)}`);
   }
+  if (!parsed.error.startsWith("questions.is_bug:")) {
+    fail(`fallback hint does not name the offending question: ${parsed.error.slice(0, 160)}`);
+  }
+  if (!parsed.error.includes('move the criteria text into "instructions"')) {
+    fail(`fallback hint does not state the remedy: ${parsed.error.slice(0, 160)}`);
+  }
 
   // Act: give the server a tick to flush the stderr diagnostic line and the
-  // loggingMessage notification for the keyless judge call above.
+  // loggingMessage notification for the fallback judge call above.
   await new Promise((resolve) => setTimeout(resolve, 100));
   // Assert: exactly one stderr diagnostic line with model, latency_ms, fallback.
   const diagLines = server.stderrLines.filter((l) => {
@@ -100,8 +115,8 @@ try {
   } catch {
     fail(`diagnostic line is not JSON: ${diagLines[0].slice(0, 120)}`);
   }
-  // Keyless fallback envelopes carry no model key; when present it must be a
-  // string. latency_ms and fallback:true are always emitted.
+  // Fallback envelopes carry no model key; when present it must be a string.
+  // latency_ms and fallback:true are always emitted.
   if (diag.model !== undefined && typeof diag.model !== "string") {
     fail("diagnostic line model is not a string");
   }
@@ -135,65 +150,6 @@ try {
   // ends); wait for the child so it flushes V8 coverage before we do.
   const exitCode = await server.close();
   if (exitCode !== 0) fail(`server exited with code ${exitCode}`);
-
-  // Issue #202 regression: with JUDGE_PROVIDER=cloudflare-workers-ai, a noul
-  // question carrying criteria must return a fix-hint fallback envelope
-  // locally, before any request is sent (dummy credentials; the validation
-  // gate fires before dispatch, so no network happens). Same aggregate-hint
-  // convention as validateQuestions: the message names the question and the
-  // remedy, never the criteria values.
-  let cfServer;
-  try {
-    cfServer = await startServer({
-      env: {
-        ...process.env,
-        TYPESAFE_API_KEY: "",
-        JUDGE_PROVIDER: "cloudflare-workers-ai",
-        CLOUDFLARE_API_TOKEN: "smoke-test-token",
-        CLOUDFLARE_ACCOUNT_ID: "0".repeat(32),
-      },
-    });
-    await cfServer.request("initialize", {
-      protocolVersion: "2025-06-18",
-      capabilities: {},
-      clientInfo: { name: "smoke-server-cf", version: "0.0.0" },
-    });
-    cfServer.notify("notifications/initialized");
-
-    const rejected = await cfServer.request("tools/call", {
-      name: "judge",
-      arguments: {
-        state: { build: "green" },
-        questions: {
-          is_bug: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
-          clean: { type: "noul", instructions: "Is this green?" },
-        },
-      },
-    });
-    const cfText = rejected.result?.content?.[0]?.text;
-    if (typeof cfText !== "string") fail("clef noul-criteria call returned no text content");
-    let cfParsed;
-    try {
-      cfParsed = JSON.parse(cfText);
-    } catch {
-      fail(`clef noul-criteria output is not JSON: ${cfText.slice(0, 120)}`);
-    }
-    if (cfParsed.fallback !== true || typeof cfParsed.error !== "string") {
-      fail(`clef noul-criteria expected fallback envelope, got: ${cfText.slice(0, 120)}`);
-    }
-    if (!cfParsed.error.startsWith("questions.is_bug:")) {
-      fail(`fallback hint does not name the offending question: ${cfParsed.error.slice(0, 160)}`);
-    }
-    if (!cfParsed.error.includes('move the criteria text into "instructions"')) {
-      fail(`fallback hint does not state the remedy: ${cfParsed.error.slice(0, 160)}`);
-    }
-
-    const cfExit = await cfServer.close();
-    if (cfExit !== 0) fail(`clef provider server exited with code ${cfExit}`);
-  } catch (err) {
-    cfServer?.child.kill("SIGKILL");
-    fail(err.message);
-  }
 
   console.log("smoke-server: PASS");
   process.exit(0);

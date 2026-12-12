@@ -1,8 +1,8 @@
 // Smoke tests for the judge tool and provider wiring. All offline: stubbed
-// fetch for the Cloudflare transport, spawned child processes for server
-// startup env validation, and an MCP stdio handshake for the default typesafe
-// path. Exits 0 on success, non-zero on any failure or timeout. Does not
-// require TYPESAFE_API_KEY.
+// fetch for the Clef transport, spawned child processes for server startup
+// env validation, and an MCP stdio handshake for the default clef path.
+// Exits 0 on success, non-zero on any failure or timeout. Requires no real
+// credentials.
 import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,18 +10,16 @@ import { deflateSync } from "node:zlib";
 import { spawn } from "node:child_process";
 import { startServer } from "./lib/stdio-client.mjs";
 import {
-  CF_DEFAULT_MODEL,
-  cloudflareJudge,
-  resolveCfModel,
-} from "../providers/cloudflare-workers-ai.mjs";
-import {
   DEFAULT_MODEL,
+  clefJudge,
+  resolveModel,
+} from "../providers/clef.mjs";
+import {
   fallbackFrom,
   loadImagesFromPaths,
-  typesafeJudge,
   validateImages,
   validateQuestions,
-} from "../providers/typesafe-api.mjs";
+} from "../core.mjs";
 
 const TIMEOUT_MS = 10_000;
 
@@ -62,7 +60,7 @@ const judgeArgs = {
 };
 
 // Minimal valid PNG encoder for image smoke cases: a WxH RGB image filled
-// with one solid color (same approach as scripts/probe-images.mjs).
+// with one solid color.
 const CRC_TABLE = new Uint32Array(256).map((_, n) => {
   let c = n;
   for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -98,9 +96,9 @@ function encodeSolidPng(width, height, [r, g, b]) {
   ]);
 }
 
-// Deterministic offline coverage: import providers/cloudflare-workers-ai.mjs in-process
-// and stub global.fetch. One happy path plus one edge case per behavior.
-async function runOfflineCloudflareTests() {
+// Deterministic offline coverage: import providers/clef.mjs in-process and
+// stub global fetch. One happy path plus one edge case per behavior.
+async function runOfflineClefTests() {
   const savedEnv = {
     token: process.env.CLOUDFLARE_API_TOKEN,
     account: process.env.CLOUDFLARE_ACCOUNT_ID,
@@ -123,32 +121,32 @@ async function runOfflineCloudflareTests() {
         lastBody = JSON.parse(init?.body ?? "{}");
         return fakeResponse({ body: CLEF_BODY });
       };
-      const out = await cloudflareJudge({ ...judgeArgs });
+      const out = await clefJudge({ ...judgeArgs });
       if (
         out.fallback !== false ||
         out.answers?.is_bug !== "yes" ||
         out.model !== "clef" ||
         out.usage?.input_tokens !== 149
       ) {
-        fail(`cloudflare happy path: unexpected result ${JSON.stringify(out)}`);
+        fail(`clef happy path: unexpected result ${JSON.stringify(out)}`);
       }
-      if (calls !== 1) fail(`cloudflare happy path: expected 1 fetch call, got ${calls}`);
-      if (lastUrl !== `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/ai/run/${CF_DEFAULT_MODEL}`) {
-        fail(`cloudflare happy path: unexpected url ${lastUrl}`);
+      if (calls !== 1) fail(`clef happy path: expected 1 fetch call, got ${calls}`);
+      if (lastUrl !== `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/ai/run/${DEFAULT_MODEL}`) {
+        fail(`clef happy path: unexpected url ${lastUrl}`);
       }
       if (
         JSON.stringify(lastBody) !==
         JSON.stringify({ model: "clef", state: judgeArgs.state, questions: judgeArgs.questions })
       ) {
-        fail(`cloudflare happy path: unexpected flat body ${JSON.stringify(lastBody)}`);
+        fail(`clef happy path: unexpected flat body ${JSON.stringify(lastBody)}`);
       }
-      if ("images" in lastBody) fail(`cloudflare happy path: unexpected images key ${JSON.stringify(lastBody)}`);
-      ok("cloudflare happy path (no images key in body)");
+      if ("images" in lastBody) fail(`clef happy path: unexpected images key ${JSON.stringify(lastBody)}`);
+      ok("clef happy path (no images key in body)");
 
-      // Issue #166: only the Clef family is accepted; every accepted input
-      // resolves to a route plus the required body selector.
-      if (CF_DEFAULT_MODEL !== "@cf/cloudflare/clef") {
-        fail(`cloudflare model pin: CF_DEFAULT_MODEL ${CF_DEFAULT_MODEL}`);
+      // Only the Clef family is accepted; every accepted input resolves to a
+      // route plus the required body selector.
+      if (DEFAULT_MODEL !== "@cf/cloudflare/clef") {
+        fail(`clef model pin: DEFAULT_MODEL ${DEFAULT_MODEL}`);
       }
       const resolveCases = [
         [undefined, "@cf/cloudflare/clef", "clef"],
@@ -158,12 +156,12 @@ async function runOfflineCloudflareTests() {
         ["@cf/cloudflare/clef-flash", "@cf/cloudflare/clef-flash", "clef-flash"],
       ];
       for (const [input, wantRoute, wantSelector] of resolveCases) {
-        const got = resolveCfModel(input);
+        const got = resolveModel(input);
         if (got.route !== wantRoute || got.selector !== wantSelector) {
-          fail(`cloudflare model pin: resolveCfModel(${input}) = ${JSON.stringify(got)}, want ${wantRoute}/${wantSelector}`);
+          fail(`clef model pin: resolveModel(${input}) = ${JSON.stringify(got)}, want ${wantRoute}/${wantSelector}`);
         }
       }
-      ok(`cloudflare model pin (${CF_DEFAULT_MODEL}, bare clef* prefixed)`);
+      ok(`clef model pin (${DEFAULT_MODEL}, bare clef* prefixed)`);
 
       // Happy path: a clef-flash override routes to @cf/cloudflare/clef-flash
       // and carries model clef-flash in the body.
@@ -173,26 +171,26 @@ async function runOfflineCloudflareTests() {
         lastBody = JSON.parse(init?.body ?? "{}");
         return fakeResponse({ body: { ...CLEF_BODY, result: { ...CLEF_BODY.result, model: "clef-flash" } } });
       };
-      const flash = await cloudflareJudge({ ...judgeArgs, model: "clef-flash" });
+      const flash = await clefJudge({ ...judgeArgs, model: "clef-flash" });
       if (
         flash.model !== "clef-flash" ||
         !lastUrl.endsWith("/ai/run/@cf/cloudflare/clef-flash") ||
         lastBody.model !== "clef-flash"
       ) {
-        fail(`cloudflare selector: unexpected clef-flash result ${JSON.stringify(flash)} url=${lastUrl}`);
+        fail(`clef selector: unexpected clef-flash result ${JSON.stringify(flash)} url=${lastUrl}`);
       }
-      ok("cloudflare selector (clef, clef-flash only)");
+      ok("clef selector (clef, clef-flash only)");
 
       // Edge case: a non-Clef override is rejected before any request, both
-      // from the resolver and from cloudflareJudge, and no fetch is issued.
+      // from the resolver and from clefJudge, and no fetch is issued.
       let resolverError;
       try {
-        resolveCfModel("some/other-model");
+        resolveModel("some/other-model");
       } catch (err) {
         resolverError = err;
       }
       if (!resolverError || !/must be "clef" or "clef-flash"/.test(resolverError.message)) {
-        fail(`cloudflare non-Clef override: resolver did not reject, got ${resolverError?.message}`);
+        fail(`clef non-Clef override: resolver did not reject, got ${resolverError?.message}`);
       }
       let nonClefCalls = 0;
       globalThis.fetch = async () => {
@@ -201,15 +199,15 @@ async function runOfflineCloudflareTests() {
       };
       let judgeError;
       try {
-        await cloudflareJudge({ ...judgeArgs, model: "some/other-model" });
+        await clefJudge({ ...judgeArgs, model: "some/other-model" });
       } catch (err) {
         judgeError = err;
       }
       if (!judgeError || judgeError.message !== resolverError.message) {
-        fail(`cloudflare non-Clef override: unexpected rejection ${judgeError?.message}`);
+        fail(`clef non-Clef override: unexpected rejection ${judgeError?.message}`);
       }
-      if (nonClefCalls !== 0) fail(`cloudflare non-Clef override: expected 0 fetch calls, got ${nonClefCalls}`);
-      ok("cloudflare non-Clef override rejected before request");
+      if (nonClefCalls !== 0) fail(`clef non-Clef override: expected 0 fetch calls, got ${nonClefCalls}`);
+      ok("clef non-Clef override rejected before request");
     }
 
     // Happy path: only 429 and transport errors are retried; 4xx fail fast.
@@ -220,11 +218,11 @@ async function runOfflineCloudflareTests() {
         if (calls <= 2) return fakeResponse({ status: 429, body: { success: false, errors: [] } });
         return fakeResponse({ body: CLEF_BODY });
       };
-      const out = await cloudflareJudge({ ...judgeArgs });
+      const out = await clefJudge({ ...judgeArgs });
       if (out.fallback !== false || calls !== 3) {
-        fail(`cloudflare 429 retry: expected success after 3 calls, got fallback=${out.fallback} calls=${calls}`);
+        fail(`clef 429 retry: expected success after 3 calls, got fallback=${out.fallback} calls=${calls}`);
       }
-      ok("cloudflare 429 retry then success");
+      ok("clef 429 retry then success");
     }
     {
       let calls = 0;
@@ -237,14 +235,14 @@ async function runOfflineCloudflareTests() {
       };
       let caught;
       try {
-        await cloudflareJudge({ ...judgeArgs });
+        await clefJudge({ ...judgeArgs });
       } catch (e) {
         caught = e;
       }
       if (!caught || calls !== 1 || caught.status !== 401 || !String(caught.message).includes("[redacted]")) {
-        fail(`cloudflare 401 fail-fast: expected single-call redacted error, got ${String(caught)} calls=${calls}`);
+        fail(`clef 401 fail-fast: expected single-call redacted error, got ${String(caught)} calls=${calls}`);
       }
-      ok("cloudflare 401 fail-fast with redaction");
+      ok("clef 401 fail-fast with redaction");
     }
 
     // Edge case: malformed error envelope (non-string errors[].message) and a
@@ -254,14 +252,14 @@ async function runOfflineCloudflareTests() {
         fakeResponse({ status: 400, body: { success: false, errors: [{ code: 1, message: 123 }] } });
       let caught;
       try {
-        await cloudflareJudge({ ...judgeArgs });
+        await clefJudge({ ...judgeArgs });
       } catch (e) {
         caught = e;
       }
       if (!caught || caught.status !== 400 || typeof caught.message !== "string") {
-        fail(`cloudflare malformed envelope: expected status 400 string error, got ${String(caught)}`);
+        fail(`clef malformed envelope: expected status 400 string error, got ${String(caught)}`);
       }
-      ok(`cloudflare malformed error envelope (${caught.message})`);
+      ok(`clef malformed error envelope (${caught.message})`);
     }
     // Edge case: a success envelope without success:true or with non-object
     // answers is rejected instead of mapped to a result.
@@ -269,25 +267,25 @@ async function runOfflineCloudflareTests() {
       globalThis.fetch = async () => fakeResponse({ body: { success: false, errors: [{ message: 'nope' }] } });
       let caught;
       try {
-        await cloudflareJudge({ ...judgeArgs });
+        await clefJudge({ ...judgeArgs });
       } catch (e) {
         caught = e;
       }
       if (!caught || !/nope/.test(String(caught?.message))) {
-        fail(`cloudflare non-success envelope: expected envelope rejection, got ${String(caught)}`);
+        fail(`clef non-success envelope: expected envelope rejection, got ${String(caught)}`);
       }
       globalThis.fetch = async () =>
         fakeResponse({ body: { success: true, result: { model: "clef", answers: ["yes"] } } });
       let caught2;
       try {
-        await cloudflareJudge({ ...judgeArgs });
+        await clefJudge({ ...judgeArgs });
       } catch (e) {
         caught2 = e;
       }
       if (!caught2 || !/unexpected response envelope/.test(String(caught2?.message))) {
-        fail(`cloudflare non-object answers: expected envelope rejection, got ${String(caught2)}`);
+        fail(`clef non-object answers: expected envelope rejection, got ${String(caught2)}`);
       }
-      ok("cloudflare envelope without success:true or object answers rejected");
+      ok("clef envelope without success:true or object answers rejected");
     }
 
     // Edge case: caller abort between attempts rejects promptly and never
@@ -303,18 +301,43 @@ async function runOfflineCloudflareTests() {
       const started = Date.now();
       let caught;
       try {
-        await cloudflareJudge({ ...judgeArgs, signal: ac.signal });
+        await clefJudge({ ...judgeArgs, signal: ac.signal });
       } catch (e) {
         caught = e;
       }
       const elapsed = Date.now() - started;
       if (!caught || calls !== 1 || elapsed > 3000) {
-        fail(`cloudflare abort: expected prompt single-call abort, got ${String(caught)} calls=${calls} elapsed=${elapsed}ms`);
+        fail(`clef abort: expected prompt single-call abort, got ${String(caught)} calls=${calls} elapsed=${elapsed}ms`);
       }
       if (String(caught.message).includes(TOKEN)) {
-        fail("cloudflare abort: token leaked in error message");
+        fail("clef abort: token leaked in error message");
       }
-      ok(`cloudflare abort mid-retry (${caught.message}, ${elapsed}ms)`);
+      ok(`clef abort mid-retry (${caught.message}, ${elapsed}ms)`);
+    }
+
+    // Edge case: timeout_ms caps the whole request -- a hung stub call is
+    // interrupted by the provider's internal timer.
+    {
+      globalThis.fetch = (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(init.signal.reason ?? new Error("aborted")),
+            { once: true },
+          );
+        });
+      const started = Date.now();
+      let caught;
+      try {
+        await clefJudge({ ...judgeArgs, timeout_ms: 150 });
+      } catch (e) {
+        caught = e;
+      }
+      const elapsed = Date.now() - started;
+      if (!caught || elapsed >= 2000) {
+        fail(`clef timeout cap: expected prompt abort, got ${String(caught)} elapsed=${elapsed}ms`);
+      }
+      ok(`clef timeout_ms caps whole request (aborted after ${elapsed}ms)`);
     }
 
     // Edge case: secret redaction on server error envelopes.
@@ -329,7 +352,7 @@ async function runOfflineCloudflareTests() {
         });
       let caught;
       try {
-        await cloudflareJudge({ ...judgeArgs });
+        await clefJudge({ ...judgeArgs });
       } catch (e) {
         caught = e;
       }
@@ -339,12 +362,12 @@ async function runOfflineCloudflareTests() {
         caught.message.includes(TOKEN) ||
         caught.message.includes(ACCOUNT)
       ) {
-        fail(`cloudflare redaction: secrets leaked: ${String(caught?.message)}`);
+        fail(`clef redaction: secrets leaked: ${String(caught?.message)}`);
       }
-      ok("cloudflare secret redaction");
+      ok("clef secret redaction");
     }
 
-    // Issue #163: images are forwarded to Clef as an ordered array of
+    // Images are forwarded to Clef as an ordered array of
     // {content_type, base64} in map key order, after state and questions.
     for (const [label, png, jpeg] of [
       ["PNG", "iVBORw0KGgo=", null],
@@ -360,24 +383,24 @@ async function runOfflineCloudflareTests() {
       const images = {};
       if (png) images.shot = png;
       if (jpeg) images.photo = jpeg;
-      const out = await cloudflareJudge({ ...judgeArgs, images });
+      const out = await clefJudge({ ...judgeArgs, images });
       const wantImages = [
         ...(png ? [{ content_type: "image/png", base64: png }] : []),
         ...(jpeg ? [{ content_type: "image/jpeg", base64: jpeg }] : []),
       ];
-      if (out.fallback !== false) fail(`cloudflare images ${label}: unexpected result ${JSON.stringify(out)}`);
-      if (calls !== 1) fail(`cloudflare images ${label}: expected 1 fetch call, got ${calls}`);
+      if (out.fallback !== false) fail(`clef images ${label}: unexpected result ${JSON.stringify(out)}`);
+      if (calls !== 1) fail(`clef images ${label}: expected 1 fetch call, got ${calls}`);
       if (
         JSON.stringify(lastBody) !==
         JSON.stringify({ model: "clef", state: judgeArgs.state, questions: judgeArgs.questions, images: wantImages })
       ) {
-        fail(`cloudflare images ${label}: unexpected body ${JSON.stringify(lastBody)}`);
+        fail(`clef images ${label}: unexpected body ${JSON.stringify(lastBody)}`);
       }
-      ok(`cloudflare images ${label} forwarded as {content_type, base64} array`);
+      ok(`clef images ${label} forwarded as {content_type, base64} array`);
     }
 
-    // Edge case (issue #163): Clef caps a request at 4 images; a larger set is
-    // rejected before any fetch, naming the limit.
+    // Edge case: Clef caps a request at 4 images; a larger set is rejected
+    // before any fetch, naming the limit.
     {
       let calls = 0;
       globalThis.fetch = async () => {
@@ -386,7 +409,7 @@ async function runOfflineCloudflareTests() {
       };
       let caught;
       try {
-        await cloudflareJudge({
+        await clefJudge({
           ...judgeArgs,
           images: { a: "iVBORw0KGgo=", b: "iVBORw0KGgo=", c: "iVBORw0KGgo=", d: "iVBORw0KGgo=", e: "iVBORw0KGgo=" },
         });
@@ -394,9 +417,9 @@ async function runOfflineCloudflareTests() {
         caught = err;
       }
       if (!caught || !/4 images/.test(caught.message) || calls !== 0) {
-        fail(`cloudflare images cap: expected pre-fetch throw naming 4, got ${String(caught)} calls=${calls}`);
+        fail(`clef images cap: expected pre-fetch throw naming 4, got ${String(caught)} calls=${calls}`);
       }
-      ok(`cloudflare images cap (${caught.message})`);
+      ok(`clef images cap (${caught.message})`);
     }
 
   } finally {
@@ -408,477 +431,180 @@ async function runOfflineCloudflareTests() {
   }
 }
 
-// Offline typesafe coverage: typesafeJudge uses the single SDK client from
-// providers/typesafe-api.mjs, whose SDK client defaults to the global fetch --
-// so stubbing globalThis.fetch with real Response objects exercises retry and
-// fallback behavior without network access. The SDK default retry policy
-// (maxRetries 2 on 408/429/5xx) means a stubbed 429 can be observed up to
-// three times per judge call.
-async function runOfflineTypesafeTests() {
-  const savedEnv = {};
-  if ("TYPESAFE_API_KEY" in process.env) {
-    savedEnv.TYPESAFE_API_KEY = process.env.TYPESAFE_API_KEY;
-    delete process.env.TYPESAFE_API_KEY;
+// Offline core.mjs coverage: envelope helpers and the shared validation and
+// image helpers, in-process.
+async function runCoreTests() {
+  // Edge case: fallbackFrom mapping -- 429/529 yield rate-limit text;
+  // other errors keep the generic (HTTP N) form.
+  {
+    const rl = fallbackFrom({ status: 429, message: "ignored" }, "d");
+    if (rl.structuredContent.error !== "rate limited - retry shortly (HTTP 429)") {
+      fail(`fallbackFrom 429: got ${rl.structuredContent.error}`);
+    }
+    const generic = fallbackFrom({ status: 500, message: "boom" }, "d");
+    if (generic.structuredContent.error !== "boom (HTTP 500)") {
+      fail(`fallbackFrom generic: got ${generic.structuredContent.error}`);
+    }
+    // 529 arrives as a generic error with .status, so the status checks in
+    // isRateLimit are load-bearing -- pin that here.
+    const saturated = fallbackFrom({ status: 529, message: "ignored" }, "d");
+    if (saturated.structuredContent.error !== "rate limited - retry shortly (HTTP 529)") {
+      fail(`fallbackFrom 529: got ${saturated.structuredContent.error}`);
+    }
+    const defaultMsg = fallbackFrom({}, "request failed");
+    if (defaultMsg.structuredContent.error !== "request failed") {
+      fail(`fallbackFrom default: got ${defaultMsg.structuredContent.error}`);
+    }
+    if (rl.isError !== true || rl.structuredContent.fallback !== true) {
+      fail(`fallbackFrom envelope shape: ${JSON.stringify(rl.structuredContent)}`);
+    }
+    ok("fallbackFrom 429/529 vs generic mapping, isError envelope");
   }
-  const savedFetch = globalThis.fetch;
-  const json = (body, status) =>
-    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-  const SUCCESS = {
-    answers: { is_bug: { type: "noul", noul: 0.9 } },
-    model: "jev-latest",
-    usage: { input_tokens: 1, output_tokens: 1 },
-  };
-  try {
-    // Happy path: well-formed response -> success envelope, one call.
-    {
-      process.env.TYPESAFE_API_KEY = "solo";
-      let calls = 0;
-      globalThis.fetch = async () => {
-        calls++;
-        return json(SUCCESS, 200);
-      };
-      const out = (await typesafeJudge({ ...judgeArgs })).structuredContent;
-      if (out.fallback !== false || out.answers?.is_bug?.noul !== 0.9) {
-        fail(`typesafe happy path: unexpected result ${JSON.stringify(out)}`);
-      }
-      if (calls !== 1) fail(`typesafe happy path: expected 1 fetch call, got ${calls}`);
-      ok("typesafe happy path");
-    }
 
-    // Edge case: a single 429 is retried by the SDK default policy and the
-    // next attempt succeeds -- no fallback envelope.
-    {
-      process.env.TYPESAFE_API_KEY = "retry";
-      let calls = 0;
-      globalThis.fetch = async () => {
-        calls++;
-        return calls === 1 ? json({ message: "slow down" }, 429) : json(SUCCESS, 200);
-      };
-      const out = (await typesafeJudge({ ...judgeArgs })).structuredContent;
-      if (out.fallback !== false || out.answers?.is_bug?.noul !== 0.9) {
-        fail(`typesafe 429 retry: unexpected result ${JSON.stringify(out)}`);
-      }
-      if (calls !== 2) fail(`typesafe 429 retry: expected 2 fetch calls, got ${calls}`);
-      ok("typesafe 429 retried once by SDK default policy");
-    }
-
-    // Edge case: every attempt rate-limited -> SDK exhausts default retries
-    // (2 retries after the initial call) and the judge returns the fallback
-    // envelope with actionable rate-limit text. Issue #121: the fallback
-    // envelope carries isError:true per the MCP tool-execution-error rule.
-    {
-      process.env.TYPESAFE_API_KEY = "limited";
-      let calls = 0;
-      globalThis.fetch = async () => {
-        calls++;
-        return json({ message: "slow down" }, 429);
-      };
-      const result = await typesafeJudge({ ...judgeArgs });
-      const out = result.structuredContent;
-      if (result.isError !== true || out.fallback !== true || !/rate limited/i.test(out.error ?? "")) {
-        fail(`typesafe all-429: expected isError fallback, got isError=${result.isError} ${JSON.stringify(out)}`);
-      }
-      if (calls !== 3) {
-        fail(`typesafe all-429: expected 3 calls (1 + 2 default retries), got ${calls}`);
-      }
-      ok(`typesafe exhausted 429 retries fall back with isError:true (${out.error})`);
-    }
-
-    // Edge case (issue #121): timeout_ms caps the WHOLE request (SDK retries
-    // included) via AbortSignal.any -- a hung stub call returns the fallback
-    // envelope well within the cap.
-    {
-      process.env.TYPESAFE_API_KEY = "hung";
-      // Stub fetch must honor the abort signal like undici does, otherwise
-      // the whole-request cap cannot interrupt it.
-      globalThis.fetch = (_url, init) =>
-        new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener(
-            "abort",
-            () => reject(init.signal.reason ?? new Error("aborted")),
-            { once: true },
-          );
-        });
-      const started = Date.now();
-      const result = await typesafeJudge({ ...judgeArgs, timeout_ms: 150 });
-      const elapsed = Date.now() - started;
-      if (result.isError !== true || result.structuredContent?.fallback !== true) {
-        fail(`typesafe timeout cap: expected fallback envelope, got ${JSON.stringify(result)}`);
-      }
-      if (elapsed >= 2000) {
-        fail(`typesafe timeout cap: elapsed ${elapsed}ms for timeout_ms=150 -- cap not whole-request`);
-      }
-      ok(`typesafe timeout_ms caps whole request (fallback after ${elapsed}ms)`);
-    }
-
-    // Edge case: non-retryable errors fail fast -- immediate generic fallback,
-    // exactly one fetch call.
-    {
-      process.env.TYPESAFE_API_KEY = "denied";
-      let calls = 0;
-      globalThis.fetch = async () => {
-        calls++;
-        return json({ message: "unauthorized" }, 401);
-      };
-      const out = (await typesafeJudge({ ...judgeArgs })).structuredContent;
-      if (out.fallback !== true || !/HTTP 401/.test(out.error ?? "")) {
-        fail(`typesafe 401: expected generic fallback, got ${JSON.stringify(out)}`);
-      }
-      if (calls !== 1) fail(`typesafe 401: expected 1 call, got ${calls}`);
-      ok("typesafe non-retryable error returns generic fallback without retry");
-    }
-
-    // Issue #191: a 400 max_tokens_exceeded body is deterministic (input
-    // bound) -- the judge returns the fallback envelope naming the remedy,
-    // with no retry (exactly one fetch call).
-    {
-      process.env.TYPESAFE_API_KEY = "big";
-      let calls = 0;
-      globalThis.fetch = async () => {
-        calls++;
-        return json({ error: { type: "max_tokens_exceeded" } }, 400);
-      };
-      const result = await typesafeJudge({ ...judgeArgs });
-      const out = result.structuredContent;
-      if (result.isError !== true || out.fallback !== true) {
-        fail(`typesafe max_tokens_exceeded: expected isError fallback, got ${JSON.stringify(result)}`);
-      }
-      if (
-        out.error !==
-        "400 max_tokens_exceeded: state or questions exceed the model context; reduce state size or question count (long-context support: TYPESAFE_LONG_CONTEXT)"
-      ) {
-        fail(`typesafe max_tokens_exceeded: unexpected error ${JSON.stringify(out.error)}`);
-      }
-      if (calls !== 1) fail(`typesafe max_tokens_exceeded: expected 1 call, got ${calls}`);
-      ok("typesafe max_tokens_exceeded falls back with remedy-named error");
-    }
-
-    // Edge case (issue #191): other 400 bodies keep the raw passthrough via
-    // fallbackFrom -- no remedy substitution.
-    {
-      process.env.TYPESAFE_API_KEY = "badreq";
-      globalThis.fetch = async () => json({ message: "invalid something else" }, 400);
-      const out = (await typesafeJudge({ ...judgeArgs })).structuredContent;
-      if (out.fallback !== true || !out.error?.includes("invalid something else")) {
-        fail(`typesafe other-400 passthrough: got ${JSON.stringify(out)}`);
-      }
-      if (out.error?.includes("max_tokens_exceeded")) {
-        fail(`typesafe other-400 passthrough: remedy leaked ${JSON.stringify(out.error)}`);
-      }
-      ok("typesafe other 400 bodies pass through unchanged");
-    }
-
-    // Edge case: fallbackFrom mapping -- 429 yields rate-limit text;
-    // non-429 APIError keeps the generic (HTTP N) form.
-    {
-      const rl = fallbackFrom({ status: 429, message: "ignored" }, "d");
-      if (rl.structuredContent.error !== "rate limited - retry shortly (HTTP 429)") {
-        fail(`fallbackFrom 429: got ${rl.structuredContent.error}`);
-      }
-      const generic = fallbackFrom({ status: 500, message: "boom" }, "d");
-      if (generic.structuredContent.error !== "boom (HTTP 500)") {
-        fail(`fallbackFrom generic: got ${generic.structuredContent.error}`);
-      }
-      // 529 arrives as a generic error with .status (not RateLimitError), so
-      // the status checks in isRateLimit are load-bearing -- pin that here.
-      const saturated = fallbackFrom({ status: 529, message: "ignored" }, "d");
-      if (saturated.structuredContent.error !== "rate limited - retry shortly (HTTP 529)") {
-        fail(`fallbackFrom 529: got ${saturated.structuredContent.error}`);
-      }
-      const defaultMsg = fallbackFrom({}, "typesafe request failed");
-      if (defaultMsg.structuredContent.error !== "typesafe request failed") {
-        fail(`fallbackFrom default: got ${defaultMsg.structuredContent.error}`);
-      }
-      ok("fallbackFrom 429/529 vs generic mapping");
-    }
-
-    // Happy path: no model override pins DEFAULT_MODEL (jev-1.14.0); a caller
-    // override still wins.
-    {
-      process.env.TYPESAFE_API_KEY = "pin";
-      const bodies = [];
-      globalThis.fetch = async (...args) => {
-        const req = args[0] instanceof Request ? args[0] : new Request(args[0], { ...args[1], duplex: "half" });
-        bodies.push(await req.text());
-        return json(SUCCESS, 200);
-      };
-      const pinned = (await typesafeJudge({ ...judgeArgs })).structuredContent;
-      if (pinned.fallback !== false) fail(`DEFAULT_MODEL: unexpected result ${JSON.stringify(pinned)}`);
-      if (!bodies[0].includes("jev-1.14.0")) fail(`DEFAULT_MODEL: expected jev-1.14.0 in ${bodies[0]}`);
-      if (DEFAULT_MODEL !== "jev-1.14.0") fail(`DEFAULT_MODEL export: got ${DEFAULT_MODEL}`);
-      const overridden = (
-        await typesafeJudge({ ...judgeArgs, model: "jev-9.9.9" })
-      ).structuredContent;
-      if (overridden.fallback !== false) fail("model override: unexpected fallback");
-      if (!bodies[1].includes("jev-9.9.9")) fail(`model override: expected jev-9.9.9 in ${bodies[1]}`);
-      ok("DEFAULT_MODEL pin with caller override honored");
-    }
-
-    // Happy path (issue #142): a noul question referencing an image builds
-    // assets from base64 bytes, sends the danger-zone header, and answers.
-    {
-      process.env.TYPESAFE_API_KEY = "img";
-      const IMG_SUCCESS = {
-        answers: { defect: { type: "noul", noul: 0.95 } },
-        model: DEFAULT_MODEL,
-        usage: { input_tokens: 1, output_tokens: 1 },
-      };
-      let captured;
-      globalThis.fetch = async (...args) => {
-        const req = args[0] instanceof Request ? args[0] : new Request(args[0], { ...args[1], duplex: "half" });
-        captured = { headers: req.headers, body: await req.text() };
-        return json(IMG_SUCCESS, 200);
-      };
-      const out = (
-        await typesafeJudge({
-          state: { page: "checkout" },
-          questions: {
-            defect: { type: "noul", instructions: "Does the rendering in <shot> show a defect?" },
-          },
-          images: { shot: Buffer.from("png-bytes-0").toString("base64") },
-        })
-      ).structuredContent;
-      if (out.fallback !== false || out.answers?.defect?.noul !== 0.95) {
-        fail(`typesafe image happy path: unexpected result ${JSON.stringify(out)}`);
-      }
-      if (captured.headers.get("typesafe-danger-zone-images") !== "true") {
-        fail("typesafe image happy path: missing TypeSafe-Danger-Zone-Images header");
-      }
-      if (!captured.body.includes("png-bytes-0")) fail("typesafe image happy path: image bytes not sent as an asset");
-      if (!captured.body.includes("<shot>")) fail("typesafe image happy path: asset reference missing from request");
-      ok("typesafe image happy path (assets, danger-zone header, typed answer)");
-    }
-
-    // Happy path: validateQuestions returns the fix-hint message (not a
-    // throw) for a choice question without criteria, naming the question.
-    const choiceMsg = validateQuestions({ q: { type: "choice", instructions: "pick" } });
-    if (
-      typeof choiceMsg !== "string" ||
-      !choiceMsg.startsWith('questions.q: choice question requires "criteria"') ||
-      choiceMsg.includes("pick")
-    ) {
-      fail(`validateQuestions criteria-less choice: unexpected ${JSON.stringify(choiceMsg)}`);
-    }
-    ok("validateQuestions: criteria-less choice returns questions.q hint");
-
-    // Edge case: a score question whose criteria is not an array of >= 2.
-    const scoreMsg = validateQuestions({
-      rating: { type: "score", instructions: "rate", criteria: { a: 1 } },
-    });
-    if (
-      typeof scoreMsg !== "string" ||
-      !scoreMsg.startsWith('questions.rating: score question requires "criteria"')
-    ) {
-      fail(`validateQuestions malformed score: unexpected ${JSON.stringify(scoreMsg)}`);
-    }
-    if (validateQuestions({ rating: { type: "score", instructions: "rate", criteria: ["low", "high"] } }) !== null) {
-      fail("validateQuestions: well-formed score should return null");
-    }
-    ok("validateQuestions: malformed score rejected, well-formed score returns null");
-
-    // Edge cases (issue #179): instructions and option-arity rejections,
-    // all before any provider request, all with the questions.<name>: prefix.
-    const instrMsg = validateQuestions({ q: { type: "choice", criteria: { a: "x", b: "y" } } });
-    if (
-      typeof instrMsg !== "string" ||
-      !instrMsg.startsWith('questions.q: choice question requires "instructions"') ||
-      !instrMsg.includes("instructions")
-    ) {
-      fail(`validateQuestions instruction-less choice: unexpected ${JSON.stringify(instrMsg)}`);
-    }
-    const scoreInstrMsg = validateQuestions({ q: { type: "score", criteria: ["low", "high"] } });
-    if (
-      typeof scoreInstrMsg !== "string" ||
-      !scoreInstrMsg.startsWith('questions.q: score question requires "instructions"')
-    ) {
-      fail(`validateQuestions instruction-less score: unexpected ${JSON.stringify(scoreInstrMsg)}`);
-    }
-    const oneOptionMsg = validateQuestions({
-      q: { type: "choice", instructions: "pick", criteria: { only: "x" } },
-    });
-    if (
-      typeof oneOptionMsg !== "string" ||
-      !oneOptionMsg.startsWith("questions.q: choice criteria requires at least 2 options")
-    ) {
-      fail(`validateQuestions single-option choice: unexpected ${JSON.stringify(oneOptionMsg)}`);
-    }
-    const bareNoulMsg = validateQuestions({ q: { type: "noul" } });
-    if (
-      typeof bareNoulMsg !== "string" ||
-      !bareNoulMsg.startsWith('questions.q: noul question requires "instructions" or "criteria"')
-    ) {
-      fail(`validateQuestions bare noul: unexpected ${JSON.stringify(bareNoulMsg)}`);
-    }
-    if (validateQuestions({ q: { type: "noul", instructions: "Is this a defect?" } }) !== null) {
-      fail("validateQuestions: noul with instructions only should return null");
-    }
-    if (validateQuestions({ q: { type: "noul", criteria: { true: "y", false: "n" } } }) !== null) {
-      fail("validateQuestions: noul with criteria only should return null");
-    }
-    ok("validateQuestions: instructions and option-arity rejections (issue #179)");
-
-    // Edge cases (issue #142): validateImages rejections -- score over
-    // images, box over images, and an image no noul/choice question
-    // references. Each must throw a clear error before any request.
-    {
-      const images = { shot: "aGk=" };
-      const cases = [
-        [
-          { rate: { type: "score", instructions: "Rate <shot>", criteria: ["low", "high"] } },
-          /score questions are not supported with images/,
-          "score over images",
-        ],
-        [
-          { locate: { type: "box", instructions: "Locate the button in <shot>" } },
-          /box questions are not supported with images/,
-          "box over images",
-        ],
-        [
-          { is_bug: { type: "noul", instructions: "Is this a defect?" } },
-          /not referenced by any noul or choice question/,
-          "unreferenced image",
-        ],
-      ];
-      for (const [questions, pattern, label] of cases) {
-        let threw;
-        try {
-          validateImages(questions, images);
-        } catch (err) {
-          threw = err;
-        }
-        if (!threw || !pattern.test(threw.message)) {
-          fail(`validateImages ${label}: expected rejection matching ${pattern}, got ${String(threw)}`);
-        }
-      }
-      // And the happy-path cross-check: a noul question referencing the
-      // image is accepted without throwing.
-      validateImages(
-        { is_bug: { type: "noul", instructions: "Is there a defect in <shot>?" } },
-        images,
-      );
-      ok("validateImages rejects score/box over images and unreferenced images, accepts referenced noul");
-    }
-
-    // Edge case (issue #142): loadImagesFromPaths rejections -- wrong format,
-    // dimensions outside 256-1568 px, missing file, and an invalid asset key;
-    // plus the happy path base64 round-trip.
-    {
-      const dir = mkdtempSync(join(tmpdir(), "judge-smoke-"));
-      const tinyPath = join(dir, "tiny.png");
-      writeFileSync(tinyPath, encodeSolidPng(128, 128, [255, 0, 0]));
-      const textPath = join(dir, "text.png");
-      writeFileSync(textPath, "not an image");
-      const goodPath = join(dir, "good.png");
-      writeFileSync(goodPath, encodeSolidPng(256, 256, [0, 0, 255]));
-      const cases = [
-        [{ shot: tinyPath }, /256-1568 px/, "undersized dimensions"],
-        [{ shot: textPath }, /not a PNG or JPEG/, "wrong format"],
-        [{ shot: join(dir, "missing.png") }, /not readable/, "missing file"],
-        [{ "bad key!": goodPath }, /outside \[A-Za-z0-9_-\]/, "invalid asset key"],
-      ];
-      for (const [images, pattern, label] of cases) {
-        let threw;
-        try {
-          loadImagesFromPaths(images);
-        } catch (err) {
-          threw = err;
-        }
-        if (!threw || !pattern.test(threw.message)) {
-          fail(`loadImagesFromPaths ${label}: expected rejection matching ${pattern}, got ${String(threw)}`);
-        }
-      }
-      const loaded = loadImagesFromPaths({ shot: goodPath });
-      if (loaded.shot !== encodeSolidPng(256, 256, [0, 0, 255]).toString("base64")) {
-        fail("loadImagesFromPaths happy path: base64 mismatch");
-      }
-      ok("loadImagesFromPaths rejects invalid images, base64-encodes valid ones");
-    }
-  } finally {
-    globalThis.fetch = savedFetch;
-    delete process.env.TYPESAFE_API_KEY;
-    Object.assign(process.env, savedEnv);
+  // Happy path: validateQuestions returns the fix-hint message (not a
+  // throw) for a choice question without criteria, naming the question.
+  const choiceMsg = validateQuestions({ q: { type: "choice", instructions: "pick" } });
+  if (
+    typeof choiceMsg !== "string" ||
+    !choiceMsg.startsWith('questions.q: choice question requires "criteria"') ||
+    choiceMsg.includes("pick")
+  ) {
+    fail(`validateQuestions criteria-less choice: unexpected ${JSON.stringify(choiceMsg)}`);
   }
-}
+  ok("validateQuestions: criteria-less choice returns questions.q hint");
 
-// Issue #122: TYPESAFE_DEFAULT_MODEL must override the pinned default on the
-// typesafe path. DEFAULT_MODEL is read at module load, so spawn a subprocess
-// that sets the env before importing the provider, stubs fetch, and asserts
-// the request body model (the caller override still wins is covered
-// in-process above).
-function runEnvModelOverrideTest() {
-  return new Promise((resolve) => {
-    const script = [
-      "process.env.TYPESAFE_API_KEY = 'smoke';",
-      "process.env.TYPESAFE_DEFAULT_MODEL = 'jev-env-override';",
-      "const m = await import(new URL('./providers/typesafe-api.mjs', 'file://' + process.cwd() + '/'));",
-      "if (m.DEFAULT_MODEL !== 'jev-env-override') { console.error('DEFAULT_MODEL=' + m.DEFAULT_MODEL); process.exit(1); }",
-      "let body = '';",
-      "globalThis.fetch = async (url, init) => { body = init && typeof init.body === 'string' ? init.body : await new Request(url, { ...init, duplex: 'half' }).text(); return new Response(JSON.stringify({ answers: {}, model: 'x', usage: {} }), { status: 200, headers: { 'content-type': 'application/json' } }); };",
-      "const out = await m.typesafeJudge({ state: {}, questions: { q: { instructions: 'Is this a defect?' } } });",
-      "if (out.structuredContent.fallback !== false) { console.error('unexpected fallback: ' + JSON.stringify(out.structuredContent)); process.exit(1); }",
-      "if (!body.includes('jev-env-override')) { console.error('BODY=' + body); process.exit(1); }",
-      "console.log('OK');",
-    ].join("\n");
-    const child = spawn(
-      process.execPath,
-      ["--input-type=module", "-e", script],
-      { stdio: ["ignore", "pipe", "pipe"], cwd: new URL("..", import.meta.url).pathname },
-    );
-    let out = "";
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (out += d));
-    const t = setTimeout(() => fail("env model override: subprocess timed out"), TIMEOUT_MS);
-    child.on("exit", (code) => {
-      clearTimeout(t);
-      if (code !== 0 || !out.includes("OK")) {
-        fail(`env model override: exit ${code}, output ${out.slice(0, 300)}`);
-      }
-      ok("TYPESAFE_DEFAULT_MODEL override honored (request body model = jev-env-override)");
-      resolve();
-    });
-    child.on("error", (err) => fail(`env model override: spawn failed: ${err.message}`));
+  // Edge case: a score question whose criteria is not an array of >= 2.
+  const scoreMsg = validateQuestions({
+    rating: { type: "score", instructions: "rate", criteria: { a: 1 } },
   });
-}
+  if (
+    typeof scoreMsg !== "string" ||
+    !scoreMsg.startsWith('questions.rating: score question requires "criteria"')
+  ) {
+    fail(`validateQuestions malformed score: unexpected ${JSON.stringify(scoreMsg)}`);
+  }
+  if (validateQuestions({ rating: { type: "score", instructions: "rate", criteria: ["low", "high"] } }) !== null) {
+    fail("validateQuestions: well-formed score should return null");
+  }
+  ok("validateQuestions: malformed score rejected, well-formed score returns null");
 
-// Issue #194: TYPESAFE_LONG_CONTEXT=true/1 must send the
-// TypeSafe-Danger-Zone-Long-Context header; unset must send none. LONG_CONTEXT
-// is read at module load, so spawn a subprocess per case that sets the env
-// before importing the provider, stubs fetch, and asserts captured headers.
-function runLongContextHeaderTest() {
-  const childScript = (envValue) =>
-    [
-      "process.env.TYPESAFE_API_KEY = 'smoke';",
-      envValue === null ? "delete process.env.TYPESAFE_LONG_CONTEXT;" : `process.env.TYPESAFE_LONG_CONTEXT = '${envValue}';`,
-      "const m = await import(new URL('./providers/typesafe-api.mjs', 'file://' + process.cwd() + '/'));",
-      "let captured;",
-      "globalThis.fetch = async (url, init) => { const req = new Request(url, { ...init, duplex: 'half' }); captured = { headers: req.headers, body: await req.text() }; return new Response(JSON.stringify({ answers: {}, model: 'x', usage: {} }), { status: 200, headers: { 'content-type': 'application/json' } }); };",
-      "const out = await m.typesafeJudge({ state: {}, questions: { q: { instructions: 'Is this a defect?' } } });",
-      "if (out.structuredContent.fallback !== false) { console.error('unexpected fallback: ' + JSON.stringify(out.structuredContent)); process.exit(1); }",
-      `const got = captured.headers.get('typesafe-danger-zone-long-context'); ${envValue === null ? "if (got !== null) { console.error('LONG_CONTEXT=' + got); process.exit(1); }" : "if (got !== 'true') { console.error('LONG_CONTEXT=' + got); process.exit(1); }"}`,
-      "console.log('OK');",
-    ].join("\n");
-  const runCase = (label, envValue, wantHeader) =>
-    new Promise((resolve) => {
-      const child = spawn(
-        process.execPath,
-        ["--input-type=module", "-e", childScript(envValue)],
-        { stdio: ["ignore", "pipe", "pipe"], cwd: new URL("..", import.meta.url).pathname },
-      );
-      let out = "";
-      child.stdout.on("data", (d) => (out += d));
-      child.stderr.on("data", (d) => (out += d));
-      const t = setTimeout(() => fail(`long context ${label}: subprocess timed out`), TIMEOUT_MS);
-      child.on("exit", (code) => {
-        clearTimeout(t);
-        if (code !== 0 || !out.includes("OK")) {
-          fail(`long context ${label}: exit ${code}, output ${out.slice(0, 300)}`);
-        }
-        ok(wantHeader ? "TYPESAFE_LONG_CONTEXT=true sends long-context header" : "TYPESAFE_LONG_CONTEXT unset sends no long-context header");
-        resolve();
-      });
-      child.on("error", (err) => fail(`long context ${label}: spawn failed: ${err.message}`));
-    });
-  return Promise.all([runCase("enabled", "true", true), runCase("disabled", null, false)]);
+  // Edge cases: instructions and option-arity rejections, all before any
+  // provider request, all with the questions.<name>: prefix.
+  const instrMsg = validateQuestions({ q: { type: "choice", criteria: { a: "x", b: "y" } } });
+  if (
+    typeof instrMsg !== "string" ||
+    !instrMsg.startsWith('questions.q: choice question requires "instructions"') ||
+    !instrMsg.includes("instructions")
+  ) {
+    fail(`validateQuestions instruction-less choice: unexpected ${JSON.stringify(instrMsg)}`);
+  }
+  const scoreInstrMsg = validateQuestions({ q: { type: "score", criteria: ["low", "high"] } });
+  if (
+    typeof scoreInstrMsg !== "string" ||
+    !scoreInstrMsg.startsWith('questions.q: score question requires "instructions"')
+  ) {
+    fail(`validateQuestions instruction-less score: unexpected ${JSON.stringify(scoreInstrMsg)}`);
+  }
+  const oneOptionMsg = validateQuestions({
+    q: { type: "choice", instructions: "pick", criteria: { only: "x" } },
+  });
+  if (
+    typeof oneOptionMsg !== "string" ||
+    !oneOptionMsg.startsWith("questions.q: choice criteria requires at least 2 options")
+  ) {
+    fail(`validateQuestions single-option choice: unexpected ${JSON.stringify(oneOptionMsg)}`);
+  }
+  const bareNoulMsg = validateQuestions({ q: { type: "noul" } });
+  if (
+    typeof bareNoulMsg !== "string" ||
+    !bareNoulMsg.startsWith('questions.q: noul question requires "instructions" or "criteria"')
+  ) {
+    fail(`validateQuestions bare noul: unexpected ${JSON.stringify(bareNoulMsg)}`);
+  }
+  if (validateQuestions({ q: { type: "noul", instructions: "Is this a defect?" } }) !== null) {
+    fail("validateQuestions: noul with instructions only should return null");
+  }
+  if (validateQuestions({ q: { type: "noul", criteria: { true: "y", false: "n" } } }) !== null) {
+    fail("validateQuestions: noul with criteria only should return null");
+  }
+  ok("validateQuestions: instructions and option-arity rejections");
+
+  // Edge cases: validateImages rejections -- score over images, box over
+  // images, and an image no noul/choice question references. Each must throw
+  // a clear error before any request.
+  {
+    const images = { shot: "aGk=" };
+    const cases = [
+      [
+        { rate: { type: "score", instructions: "Rate <shot>", criteria: ["low", "high"] } },
+        /score questions are not supported with images/,
+        "score over images",
+      ],
+      [
+        { locate: { type: "box", instructions: "Locate the button in <shot>" } },
+        /box questions are not supported with images/,
+        "box over images",
+      ],
+      [
+        { is_bug: { type: "noul", instructions: "Is this a defect?" } },
+        /not referenced by any noul or choice question/,
+        "unreferenced image",
+      ],
+    ];
+    for (const [questions, pattern, label] of cases) {
+      let threw;
+      try {
+        validateImages(questions, images);
+      } catch (err) {
+        threw = err;
+      }
+      if (!threw || !pattern.test(threw.message)) {
+        fail(`validateImages ${label}: expected rejection matching ${pattern}, got ${String(threw)}`);
+      }
+    }
+    // And the happy-path cross-check: a noul question referencing the
+    // image is accepted without throwing.
+    validateImages(
+      { is_bug: { type: "noul", instructions: "Is there a defect in <shot>?" } },
+      images,
+    );
+    ok("validateImages rejects score/box over images and unreferenced images, accepts referenced noul");
+  }
+
+  // Edge case: loadImagesFromPaths rejections -- wrong format, dimensions
+  // outside 256-1568 px, missing file, and an invalid asset key; plus the
+  // happy path base64 round-trip.
+  {
+    const dir = mkdtempSync(join(tmpdir(), "judge-smoke-"));
+    const tinyPath = join(dir, "tiny.png");
+    writeFileSync(tinyPath, encodeSolidPng(128, 128, [255, 0, 0]));
+    const textPath = join(dir, "text.png");
+    writeFileSync(textPath, "not an image");
+    const goodPath = join(dir, "good.png");
+    writeFileSync(goodPath, encodeSolidPng(256, 256, [0, 0, 255]));
+    const cases = [
+      [{ shot: tinyPath }, /256-1568 px/, "undersized dimensions"],
+      [{ shot: textPath }, /not a PNG or JPEG/, "wrong format"],
+      [{ shot: join(dir, "missing.png") }, /not readable/, "missing file"],
+      [{ "bad key!": goodPath }, /outside \[A-Za-z0-9_-\]/, "invalid asset key"],
+    ];
+    for (const [images, pattern, label] of cases) {
+      let threw;
+      try {
+        loadImagesFromPaths(images);
+      } catch (err) {
+        threw = err;
+      }
+      if (!threw || !pattern.test(threw.message)) {
+        fail(`loadImagesFromPaths ${label}: expected rejection matching ${pattern}, got ${String(threw)}`);
+      }
+    }
+    const loaded = loadImagesFromPaths({ shot: goodPath });
+    if (loaded.shot !== encodeSolidPng(256, 256, [0, 0, 255]).toString("base64")) {
+      fail("loadImagesFromPaths happy path: base64 mismatch");
+    }
+    ok("loadImagesFromPaths rejects invalid images, base64-encodes valid ones");
+  }
 }
 
 // Startup-failure assertions: spawn node server.mjs with a controlled env and
@@ -888,6 +614,7 @@ function runStartupFailureCase(label, envOverrides, expectPattern) {
     const env = { ...process.env };
     delete env.CLOUDFLARE_API_TOKEN;
     delete env.CLOUDFLARE_ACCOUNT_ID;
+    delete env.JUDGE_PROVIDER;
     for (const [k, v] of Object.entries(envOverrides)) {
       if (v === undefined) delete env[k];
       else env[k] = v;
@@ -921,57 +648,18 @@ function runStartupFailureCase(label, envOverrides, expectPattern) {
     });
   });
 }
-// Issue #121: with serveStdio, a client whose opening message carries a valid
-// 2026-07-28 per-request envelope gets pinned to the modern era, where the
-// modern-only server/discover handler is answered.
-async function runCloudflareSpecRejectionCase() {
-  const env = { ...process.env };
-  delete env.TYPESAFE_API_KEY;
-  const client = await startServer({
-    env: {
-      ...env,
-      JUDGE_PROVIDER: "cloudflare-workers-ai",
-      CLOUDFLARE_API_TOKEN: "dummy-token",
-      CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
-    },
-  });
-  function stdioFail(msg) {
-    client.child.kill("SIGKILL");
-    fail(`cloudflare spec rejection: ${msg}`);
-  }
-
-  await client.request("initialize", {
-    protocolVersion: "2025-11-25",
-    capabilities: {},
-    clientInfo: { name: "smoke-judge", version: "0.0.0" },
-  });
-
-  // Act: criteria-less choice on the cloudflare provider. No fetch stub
-  // exists here, so a real request would fail differently.
-  const msg = await client.request("tools/call", {
-    name: "judge",
-    arguments: { state: {}, questions: { q: { type: "choice", instructions: "pick" } } },
-  });
-  const text = msg.result?.content?.[0]?.text;
-  // Assert: rejected before dispatch with the shared fix hint.
-  if (msg.result?.isError !== true) {
-    stdioFail(`expected isError === true, got: ${JSON.stringify(msg).slice(0, 300)}`);
-  }
-  const error = text ? JSON.parse(text).error : null;
-  if (!error?.startsWith('questions.q: choice question requires "criteria"')) {
-    stdioFail(`expected criteria hint, got: ${String(text).slice(0, 200)}`);
-  }
-  ok(`cloudflare provider rejects criteria-less choice before fetch: ${String(error).slice(0, 120)}`);
-  const exitCode = await client.close();
-  if (exitCode !== 0) stdioFail(`server exited with code ${exitCode}`);
-}
 
 // Resolves once the discover response is verified.
 async function runStdioDiscoverTest() {
   const env = { ...process.env };
   delete env.JUDGE_PROVIDER;
-  delete env.TYPESAFE_API_KEY;
-  const client = await startServer({ env });
+  const client = await startServer({
+    env: {
+      ...env,
+      CLOUDFLARE_API_TOKEN: "dummy-token",
+      CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+    },
+  });
   function stdioFail(msg) {
     client.child.kill("SIGKILL");
     fail(msg);
@@ -993,15 +681,18 @@ async function runStdioDiscoverTest() {
   if (exitCode !== 0) stdioFail(`server exited with code ${exitCode}`);
 }
 
-// Stdio smoke: with JUDGE_PROVIDER unset, the judge path behaves exactly as on
-// main -- fallback envelope for a malformed question, widened inputs accepted.
+// Stdio smoke: default clef path (JUDGE_PROVIDER unset). All judge calls use
+// inputs that fail pre-dispatch validation so no network request is made.
 async function runStdioDefaultPathTest() {
   const env = { ...process.env };
-  delete env.CLOUDFLARE_API_TOKEN;
-  delete env.CLOUDFLARE_ACCOUNT_ID;
   delete env.JUDGE_PROVIDER;
-  delete env.TYPESAFE_API_KEY;
-  const client = await startServer({ env });
+  const client = await startServer({
+    env: {
+      ...env,
+      CLOUDFLARE_API_TOKEN: "dummy-token",
+      CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+    },
+  });
   function stdioFail(msg) {
     client.child.kill("SIGKILL");
     fail(msg);
@@ -1039,8 +730,9 @@ async function runStdioDefaultPathTest() {
   ok(`default path fallback envelope: ${payload.error}`);
 
   // Arrange: widened schema acceptance -- structured (object) instructions,
-  // a JSON criteria value, array state, and a model override. Offline the
-  // call falls back, but the input must NOT be rejected by zod.
+  // array state, and a rejected model override. Offline the call falls back
+  // (resolveModel rejects before any request), but the input must NOT be
+  // rejected by zod.
   const msg3 = await judge({
     state: ["alpha", { beta: true }],
     model: "jev-latest",
@@ -1048,7 +740,6 @@ async function runStdioDefaultPathTest() {
       q: {
         type: "noul",
         instructions: { text: "is the feature healthy?", locale: "en" },
-        criteria: { true: { detail: "yes" }, false: "no" },
       },
     },
   });
@@ -1064,9 +755,6 @@ async function runStdioDefaultPathTest() {
   }
   if (typeof payload3.fallback !== "boolean") {
     stdioFail(`expected fallback boolean, got: ${text3.slice(0, 200)}`);
-  }
-  if (payload3.error && /criteria/i.test(payload3.error)) {
-    stdioFail(`unexpected criteria error for structured input: ${text3.slice(0, 200)}`);
   }
   ok(`widened inputs accepted, fallback=${payload3.fallback}`);
 
@@ -1105,7 +793,9 @@ async function runStdioDefaultPathTest() {
   }
   ok(`choices-vs-criteria hint: ${text5.slice(0, 200)}`);
 
-  // Explicitly-typed choice and score questions must still parse.
+  // Explicitly-typed choice and score questions must still parse: each
+  // carries a pre-dispatch validation failure (missing instructions), so the
+  // fallback hint proves zod accepted the shape without any network call.
   const msg6 = await judge({
     state: {},
     questions: {
@@ -1119,6 +809,15 @@ async function runStdioDefaultPathTest() {
   if (msg6.error || !text6) {
     stdioFail(`valid choice rejected by schema: ${JSON.stringify(msg6).slice(0, 300)}`);
   }
+  let payload6;
+  try {
+    payload6 = JSON.parse(text6);
+  } catch {
+    stdioFail(`content is not a JSON payload: ${String(text6).slice(0, 200)}`);
+  }
+  if (payload6.fallback !== true || !payload6.error?.startsWith('questions.tier: choice question requires "instructions"')) {
+    stdioFail(`expected choice instructions hint (zod accepted shape), got: ${text6.slice(0, 200)}`);
+  }
   const msg7 = await judge({
     state: {},
     questions: {
@@ -1131,6 +830,15 @@ async function runStdioDefaultPathTest() {
   const text7 = contentText(msg7);
   if (msg7.error || !text7) {
     stdioFail(`valid score rejected by schema: ${JSON.stringify(msg7).slice(0, 300)}`);
+  }
+  let payload7;
+  try {
+    payload7 = JSON.parse(text7);
+  } catch {
+    stdioFail(`content is not a JSON payload: ${String(text7).slice(0, 200)}`);
+  }
+  if (payload7.fallback !== true || !payload7.error?.startsWith('questions.rating: score question requires "instructions"')) {
+    stdioFail(`expected score instructions hint (zod accepted shape), got: ${text7.slice(0, 200)}`);
   }
   ok("explicitly-typed choice and score questions accepted");
 
@@ -1149,11 +857,8 @@ async function runStdioDefaultPathTest() {
   }
   ok(`array-questions hint: ${text8.slice(0, 200)}`);
 
-  // Issue #122 + #142 + #179: tools/list must succeed (no -32603) and stay
-  // under 4.5 KiB. The original 3 KiB target left only 44 bytes of
-  // headroom; the #142 images schema (asset name -> local file path)
-  // added ~400 bytes, and the #179 required-type schema branch plus the
-  // #181 longer tool description added ~700, so the cap is 4608.
+  // Tools/list must succeed (no -32603) and stay under 4.5 KiB (the cap
+  // leaves headroom for the images schema and descriptions).
   const msg9 = await client.request("tools/list");
   if (msg9.error) {
     stdioFail(`tools/list failed: ${JSON.stringify(msg9.error).slice(0, 300)}`);
@@ -1187,8 +892,8 @@ async function runStdioDefaultPathTest() {
   }
   ok(`score 11 levels rejected: ${text10.slice(0, 120)}`);
 
-  // Issue #122: API limits enforced in zod -- 256 choice options must be
-  // rejected at the schema layer.
+  // API limits enforced in zod -- 256 choice options must be rejected at the
+  // schema layer.
   const manyOptions = Object.fromEntries(
     Array.from({ length: 256 }, (_, i) => [`option_${i}`, "description"]),
   );
@@ -1205,70 +910,48 @@ async function runStdioDefaultPathTest() {
   if (!/at most 255 options/.test(text11)) {
     stdioFail(`expected 255-options hint, got: ${text11}`);
   }
-  ok(`choice 256 options rejected: ${text11.slice(0, 120)}`);
+  ok(`256 choice options rejected: ${text11.slice(0, 120)}`);
+
+  // Noul with criteria must return the clef-specific fix-hint fallback
+  // envelope, before any request is sent.
+  const msg12 = await judge({
+    state: { build: "green" },
+    questions: {
+      is_bug: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
+    },
+  });
+  const text12 = contentText(msg12);
+  let payload12;
+  try {
+    payload12 = JSON.parse(text12);
+  } catch {
+    stdioFail(`content is not a JSON payload: ${String(text12).slice(0, 200)}`);
+  }
+  if (payload12.fallback !== true || !payload12.error?.startsWith("questions.is_bug:")) {
+    stdioFail(`expected noul-criteria fallback naming the question, got: ${text12.slice(0, 200)}`);
+  }
+  if (!payload12.error.includes('move the criteria text into "instructions"')) {
+    stdioFail(`expected noul-criteria remedy hint, got: ${payload12.error}`);
+  }
+  ok(`noul-criteria rejected before dispatch: ${payload12.error.slice(0, 120)}`);
 
   // Assert: graceful shutdown; the script continues only after a clean exit.
   const exitCode = await client.close();
   if (exitCode !== 0) stdioFail(`server exited with code ${exitCode}`);
 }
 
-
-// Issue #142: live image smoke case -- only when TYPESAFE_API_KEY is set.
-// Writes a solid 256x256 PNG to a temp file and calls the SDK directly (as
-// scripts/probe-images.mjs does; the in-process typesafeJudge client is
-// cached with offline fake keys by earlier cases). Requires a non-fallback
-// noul answer.
-async function runLiveImageSmokeTest() {
-  const key = process.env.TYPESAFE_API_KEY;
-  if (!key || key.trim() === "") {
-    console.log("smoke-judge: SKIP (live image case; TYPESAFE_API_KEY not set)");
-    return;
-  }
-  const { TypeSafeClient, image, noul } = await import("@typesafe-ai/sdk");
-  const dir = mkdtempSync(join(tmpdir(), "judge-smoke-live-"));
-  const imagePath = join(dir, "shot.png");
-  writeFileSync(imagePath, encodeSolidPng(512, 512, [255, 0, 0]));
-  const bytes = readFileSync(imagePath);
-  try {
-    const client = new TypeSafeClient({ logLevel: "off" });
-    const result = await client.systemOne(
-      {
-        state: image(bytes),
-        questions: {
-          red_present: {
-            type: "noul",
-            instructions: "Is there a solid red colored region in the image?",
-          },
-        },
-        model: DEFAULT_MODEL,
-      },
-      { headers: { "TypeSafe-Danger-Zone-Images": "true" }, timeout: 30000 },
-    );
-    const p = result.answers?.red_present?.noul;
-    if (typeof p !== "number") {
-      fail(`live image smoke: unexpected result ${JSON.stringify(result).slice(0, 300)}`);
-    }
-    ok(`live image smoke (noul=${p})`);
-  } catch (err) {
-    fail(`live image smoke: request failed: ${err}`);
-  }
-}
-
-await runOfflineCloudflareTests();
-await runOfflineTypesafeTests();
-await runEnvModelOverrideTest();
-await runLongContextHeaderTest();
+await runOfflineClefTests();
+await runCoreTests();
 
 await runStartupFailureCase(
   "missing CLOUDFLARE_API_TOKEN",
-  { JUDGE_PROVIDER: "cloudflare-workers-ai" },
+  {},
   /CLOUDFLARE_API_TOKEN/,
 );
 
 await runStartupFailureCase(
   "invalid CLOUDFLARE_ACCOUNT_ID",
   {
-    JUDGE_PROVIDER: "cloudflare-workers-ai",
     CLOUDFLARE_API_TOKEN: "dummy-token",
     CLOUDFLARE_ACCOUNT_ID: "bad account id",
   },
@@ -1277,11 +960,9 @@ await runStartupFailureCase(
 
 await runStartupFailureCase(
   "unknown JUDGE_PROVIDER value",
-  { JUDGE_PROVIDER: "cloudflare" },
-  /JUDGE_PROVIDER must be one of: typesafe-api, cloudflare-workers-ai/,
+  { JUDGE_PROVIDER: "cloudflare-workers-ai" },
+  /JUDGE_PROVIDER must be "clef"/,
 );
 
 await runStdioDiscoverTest();
 await runStdioDefaultPathTest();
-await runCloudflareSpecRejectionCase();
-await runLiveImageSmokeTest();
