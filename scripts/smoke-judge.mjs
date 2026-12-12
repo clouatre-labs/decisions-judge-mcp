@@ -14,6 +14,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   clefJudge,
   dispatchClef,
+  imageLimitsFor,
   resolveModel,
 } from "../providers/clef.mjs";
 import {
@@ -505,6 +506,54 @@ async function runOfflineClefTests() {
       ok("clef images forwarded as data-URL strings");
     }
 
+    // Per-model image limits: clef-2 allows 12 images / 16 MiB total decoded;
+    // clef and clef-flash stay at 4 / 8 MiB. Resolution mirrors clefJudge
+    // (request model, else JUDGE_MODEL, else clef); unknown values get the
+    // same error text as resolveModel.
+    {
+      const CLEF_LIMITS = { maxImages: 4, maxTotalDecodedBytes: 8 * 1024 * 1024 };
+      const CLEF2_LIMITS = { maxImages: 12, maxTotalDecodedBytes: 16 * 1024 * 1024 };
+      const limitsEq = (a, b) =>
+        a.maxImages === b.maxImages && a.maxTotalDecodedBytes === b.maxTotalDecodedBytes;
+      if (!limitsEq(imageLimitsFor("clef"), CLEF_LIMITS)) {
+        fail(`imageLimitsFor clef: ${JSON.stringify(imageLimitsFor("clef"))}`);
+      }
+      if (!limitsEq(imageLimitsFor("clef-flash"), CLEF_LIMITS)) {
+        fail(`imageLimitsFor clef-flash: ${JSON.stringify(imageLimitsFor("clef-flash"))}`);
+      }
+      if (!limitsEq(imageLimitsFor("clef-2"), CLEF2_LIMITS)) {
+        fail(`imageLimitsFor clef-2: ${JSON.stringify(imageLimitsFor("clef-2"))}`);
+      }
+      process.env.JUDGE_MODEL = "clef-2";
+      if (!limitsEq(imageLimitsFor(undefined), CLEF2_LIMITS)) {
+        fail(`imageLimitsFor JUDGE_MODEL=clef-2: ${JSON.stringify(imageLimitsFor(undefined))}`);
+      }
+      process.env.JUDGE_MODEL = "clef";
+      if (!limitsEq(imageLimitsFor(undefined), CLEF_LIMITS)) {
+        fail(`imageLimitsFor JUDGE_MODEL=clef: ${JSON.stringify(imageLimitsFor(undefined))}`);
+      }
+      delete process.env.JUDGE_MODEL;
+      if (!limitsEq(imageLimitsFor(undefined), CLEF_LIMITS)) {
+        fail(`imageLimitsFor unset env: ${JSON.stringify(imageLimitsFor(undefined))}`);
+      }
+      let limitsError;
+      let resolverError;
+      try {
+        imageLimitsFor("jev-latest");
+      } catch (err) {
+        limitsError = err;
+      }
+      try {
+        resolveModel("jev-latest");
+      } catch (err) {
+        resolverError = err;
+      }
+      if (!limitsError || limitsError.message !== resolverError?.message) {
+        fail(`imageLimitsFor unknown model: expected resolver error text, got ${limitsError?.message}`);
+      }
+      ok("imageLimitsFor per-model limits (clef-2 12/16MiB, clef/clef-flash 4/8MiB, env default, unknown rejected)");
+    }
+
     // Happy path: dispatchClef wires ctx.mcpReq.signal (SDK v2) into the
     // provider -- aborting the MCP request cancels the hung fetch promptly
     // (<=100ms), issues exactly one call, and returns the fallback envelope
@@ -823,6 +872,46 @@ async function runCoreTests() {
       fail("loadImagesFromPaths webp: unexpected {mime, base64}");
     }
     ok("loadImagesFromPaths loads PNG and WebP as {mime, base64}");
+
+    // Clef-2 image limits (issue #230): exactly 12 images is accepted with the
+    // clef-2 limits; 13 is rejected with the active limit named in the error.
+    // Per-image limits are unchanged, so 1x1 PNGs stay well under 4 MiB.
+    const clef2Limits = { maxImages: 12, maxTotalDecodedBytes: 16 * 1024 * 1024 };
+    const tinyPng = encodeSolidPng(1, 1, [0, 128, 0]);
+    const twelve = {};
+    const thirteen = {};
+    for (let i = 0; i < 13; i++) {
+      const path = join(dir, `tiny-${i}.png`);
+      writeFileSync(path, tinyPng);
+      if (i < 12) twelve[`img${i}`] = path;
+      thirteen[`img${i}`] = path;
+    }
+    const loadedTwelve = loadImagesFromPaths(twelve, clef2Limits);
+    if (Object.keys(loadedTwelve).length !== 12) {
+      fail(`loadImagesFromPaths clef-2 happy path: expected 12 entries, got ${Object.keys(loadedTwelve).length}`);
+    }
+    let thirteenError;
+    try {
+      loadImagesFromPaths(thirteen, clef2Limits);
+    } catch (err) {
+      thirteenError = err;
+    }
+    if (!thirteenError || !/at most 12 images/.test(thirteenError.message)) {
+      fail(`loadImagesFromPaths clef-2 over-limit: expected 12-image rejection, got ${String(thirteenError)}`);
+    }
+    ok("loadImagesFromPaths clef-2 limits (12 accepted, 13 rejected naming the limit)");
+    // Regression: clef (default limits) still rejects a 5th image.
+    const five = Object.fromEntries(thirteen ? Object.entries(thirteen).slice(0, 5) : []);
+    let fiveError;
+    try {
+      loadImagesFromPaths(five);
+    } catch (err) {
+      fiveError = err;
+    }
+    if (!fiveError || !/at most 4 images/.test(fiveError.message)) {
+      fail(`loadImagesFromPaths clef regression: expected 4-image rejection, got ${String(fiveError)}`);
+    }
+    ok("loadImagesFromPaths clef limits unchanged (5th image rejected naming the limit)");
   }
 }
 

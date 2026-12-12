@@ -46,6 +46,25 @@ export function resolveModel(model) {
   throw new Error(`cloudflare provider model must be "clef", "clef-2" or "clef-flash" (got "${model}")`);
 }
 
+// Per-model image limits: Cloudflare documents 4 images / 8 MiB total decoded
+// for clef and clef-flash; clef-2 accepts 32 images (12 recommended when each
+// image gets its own answer) and 16 MiB total decoded, so the recommended 12
+// is the cap. Per-image limits (4 MiB / 16 megapixels) are shared by all
+// models and stay in core.mjs.
+export const IMAGE_LIMITS = {
+  clef: { maxImages: 4, maxTotalDecodedBytes: 8 * 1024 * 1024 },
+  "clef-flash": { maxImages: 4, maxTotalDecodedBytes: 8 * 1024 * 1024 },
+  "clef-2": { maxImages: 12, maxTotalDecodedBytes: 16 * 1024 * 1024 },
+};
+
+// Image limits for a request: the model override wins, otherwise the
+// JUDGE_MODEL environment variable, otherwise clef. Unknown values are
+// rejected here (via resolveModel, same error text) before any image check.
+export function imageLimitsFor(model) {
+  const { selector } = resolveModel(model ?? process.env.JUDGE_MODEL);
+  return IMAGE_LIMITS[selector];
+}
+
 // Replace any occurrence of the token or account id values in an error string
 // with [redacted] so secrets never surface in fallback envelopes.
 function redactSecrets(text, secrets) {
