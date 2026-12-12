@@ -152,7 +152,7 @@ mcp:
 
 ## Tool reference: `judge`
 
-Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, 1-60000 ms; defaults to 60000), `model` (optional override; defaults to `clef` and accepts only `clef`, `clef-2` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-2` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope), and `images` (optional map of asset name → local image file path, see below).
+Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, 1-60000 ms; defaults to 60000), `model` (optional override; defaults to `clef` and accepts only `clef`, `clef-2` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-2` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope; when a call omits `model`, the server uses the optional `JUDGE_MODEL` environment variable, falling back to `clef` when unset), and `images` (optional map of asset name → local image file path, see below).
 
 Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
 
@@ -247,7 +247,7 @@ Fill in the state and send it to the judge tool.
 
 ## Providers
 
-The judge runs on Cloudflare's Clef decision model through Workers AI (default `@cf/cloudflare/clef`, a rolling alias with no version pin; a `clef`, `clef-2` or `clef-flash` `model` override selects the same family, and any other value is rejected before the request with a fallback envelope). Prefer `clef` for large state: `clef-flash` has a 24K-token context and silently truncates oversized state, so a decision may be made on partial input. `clef-2` (added 2026-12-11) uses the same API and price with vendor-reported accuracy and latency gains, but is not yet the default pending independent validation. It requires the two Cloudflare variables above; error strings are scrubbed of the token and account id before reaching the caller.
+The judge runs on Cloudflare's Clef decision model through Workers AI (default `@cf/cloudflare/clef`, a rolling alias with no version pin; a `clef`, `clef-2` or `clef-flash` `model` override selects the same family, and any other value is rejected before the request with a fallback envelope; set `JUDGE_MODEL` to make one deployment default to `clef-2` without code changes). Prefer `clef` for large state: `clef-flash` has a 24K-token context and silently truncates oversized state, so a decision may be made on partial input. `clef-2` (added 2026-12-11) uses the same API and price with vendor-reported accuracy and latency gains, but is not yet the default pending independent validation. It requires the two Cloudflare variables above; error strings are scrubbed of the token and account id before reaching the caller.
 
 ## Development
 

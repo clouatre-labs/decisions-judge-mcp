@@ -186,6 +186,39 @@ async function runOfflineClefTests() {
       }
       ok("clef selector (clef, clef-2, clef-flash only)");
 
+      // JUDGE_MODEL env default: an omitted model uses the env value; an
+      // explicit request model still wins.
+      process.env.JUDGE_MODEL = "clef-2";
+      try {
+        globalThis.fetch = async (url, init) => {
+          calls++;
+          lastUrl = String(url);
+          lastBody = JSON.parse(init?.body ?? "{}");
+          return fakeResponse({ body: { ...CLEF_BODY, result: { ...CLEF_BODY.result, model: lastBody.model } } });
+        };
+        const envDefault = await clefJudge({ ...judgeArgs });
+        if (envDefault.model !== "clef-2" || !lastUrl.endsWith("/ai/run/@cf/cloudflare/clef-2") || lastBody.model !== "clef-2") {
+          fail(`JUDGE_MODEL default: unexpected result ${JSON.stringify(envDefault)} url=${lastUrl}`);
+        }
+        const override = await clefJudge({ ...judgeArgs, model: "clef-flash" });
+        if (override.model !== "clef-flash" || !lastUrl.endsWith("/ai/run/@cf/cloudflare/clef-flash") || lastBody.model !== "clef-flash") {
+          fail(`JUDGE_MODEL override: unexpected result ${JSON.stringify(override)} url=${lastUrl}`);
+        }
+        process.env.JUDGE_MODEL = "jev-latest";
+        let envModelError;
+        try {
+          await clefJudge({ ...judgeArgs });
+        } catch (err) {
+          envModelError = err;
+        }
+        if (!envModelError || !/must be "clef", "clef-2" or "clef-flash"/.test(envModelError.message)) {
+          fail(`JUDGE_MODEL invalid: expected rejection, got ${envModelError?.message}`);
+        }
+      } finally {
+        delete process.env.JUDGE_MODEL;
+      }
+      ok("JUDGE_MODEL env default (omitted model, override wins, invalid rejected)");
+
       // Edge case: a non-Clef override is rejected before any request, both
       // from the resolver and from clefJudge, and no fetch is issued.
       let resolverError;
