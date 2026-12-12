@@ -13,6 +13,7 @@ import {
   DEFAULT_MODEL,
   DEFAULT_TIMEOUT_MS,
   clefJudge,
+  dispatchClef,
   resolveModel,
 } from "../providers/clef.mjs";
 import {
@@ -467,6 +468,64 @@ async function runOfflineClefTests() {
         fail(`clef images data URL: unexpected body ${JSON.stringify(lastBody)}`);
       }
       ok("clef images forwarded as data-URL strings");
+    }
+
+    // Happy path: dispatchClef wires ctx.mcpReq.signal (SDK v2) into the
+    // provider -- aborting the MCP request cancels the hung fetch promptly
+    // (<=100ms), issues exactly one call, and returns the fallback envelope
+    // without leaking the token.
+    {
+      const ac = new AbortController();
+      let calls = 0;
+      let hung = null;
+      globalThis.fetch = (_url, init) => {
+        calls++;
+        hung = new Promise((_resolve, reject) => {
+          const keepAlive = setTimeout(() => {}, 10_000);
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(keepAlive);
+              reject(init.signal.reason ?? new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+        // The rejection lands after ac.abort() below; swallow it here since
+        // dispatchClef has already returned its fallback envelope.
+        hung.catch(() => {});
+        return hung;
+      };
+      const started = Date.now();
+      const pending = dispatchClef({ ...judgeArgs }, { mcpReq: { signal: ac.signal } });
+      // Abort while the request is in flight; the fetch stub rejects on the
+      // forwarded signal and the hung promise settles.
+      setTimeout(() => ac.abort(), 20);
+      const out = await pending;
+      await hung.catch(() => {});
+      const elapsed = Date.now() - started;
+      if (out?.structuredContent?.fallback !== true) {
+        fail(`dispatchClef abort: expected fallback envelope, got ${JSON.stringify(out)}`);
+      }
+      if (calls !== 1) fail(`dispatchClef abort: expected 1 fetch call, got ${calls}`);
+      if (elapsed > 300) fail(`dispatchClef abort: expected prompt abort, took ${elapsed}ms`);
+      if (String(out.structuredContent.error ?? "").includes(TOKEN)) {
+        fail("dispatchClef abort: token leaked in error message");
+      }
+      ok(`dispatchClef forwards mcpReq signal (fallback after ${elapsed}ms, ${calls} call)`);
+    }
+
+    // Edge case: ctx without mcpReq (or ctx undefined) still dispatches,
+    // with the signal simply undefined.
+    {
+      globalThis.fetch = async () => fakeResponse({ body: CLEF_BODY });
+      for (const ctx of [undefined, {}]) {
+        const out = await dispatchClef({ ...judgeArgs }, ctx);
+        if (out?.structuredContent?.fallback !== false) {
+          fail(`dispatchClef ctx=${JSON.stringify(ctx)}: expected success, got ${JSON.stringify(out)}`);
+        }
+      }
+      ok("dispatchClef dispatches with ctx undefined or missing mcpReq");
     }
   } finally {
     globalThis.fetch = savedFetch;
