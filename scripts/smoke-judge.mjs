@@ -155,6 +155,8 @@ async function runOfflineClefTests() {
         [undefined, "@cf/cloudflare/clef", "clef"],
         ["clef", "@cf/cloudflare/clef", "clef"],
         ["@cf/cloudflare/clef", "@cf/cloudflare/clef", "clef"],
+        ["clef-2", "@cf/cloudflare/clef-2", "clef-2"],
+        ["@cf/cloudflare/clef-2", "@cf/cloudflare/clef-2", "clef-2"],
         ["clef-flash", "@cf/cloudflare/clef-flash", "clef-flash"],
         ["@cf/cloudflare/clef-flash", "@cf/cloudflare/clef-flash", "clef-flash"],
       ];
@@ -164,7 +166,7 @@ async function runOfflineClefTests() {
           fail(`clef model pin: resolveModel(${input}) = ${JSON.stringify(got)}, want ${wantRoute}/${wantSelector}`);
         }
       }
-      ok(`clef model pin (${DEFAULT_MODEL}, bare clef* prefixed)`);
+      ok("clef model pin (clef, clef-2, clef-flash)");
 
       // Happy path: a clef-flash override routes to @cf/cloudflare/clef-flash
       // and carries model clef-flash in the body.
@@ -182,7 +184,7 @@ async function runOfflineClefTests() {
       ) {
         fail(`clef selector: unexpected clef-flash result ${JSON.stringify(flash)} url=${lastUrl}`);
       }
-      ok("clef selector (clef, clef-flash only)");
+      ok("clef selector (clef, clef-2, clef-flash only)");
 
       // Edge case: a non-Clef override is rejected before any request, both
       // from the resolver and from clefJudge, and no fetch is issued.
@@ -192,7 +194,7 @@ async function runOfflineClefTests() {
       } catch (err) {
         resolverError = err;
       }
-      if (!resolverError || !/must be "clef" or "clef-flash"/.test(resolverError.message)) {
+      if (!resolverError || !/must be "clef", "clef-2" or "clef-flash"/.test(resolverError.message)) {
         fail(`clef non-Clef override: resolver did not reject, got ${resolverError?.message}`);
       }
       let nonClefCalls = 0;
