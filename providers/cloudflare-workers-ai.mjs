@@ -23,6 +23,23 @@ const CF_BACKOFF_MS = 500;
 
 export const CF_DEFAULT_MODEL = "@cf/cloudflare/clef";
 
+// Provider-conditional pre-dispatch validation (issue #202): Clef's strict
+// request schema rejects criteria keys on noul questions (HTTP 422), so the
+// rejection happens here, before any request, with a fix hint naming the
+// offending question. The typesafe-api provider keeps accepting criteria on
+// noul (it maps to noul(instructions, criteria) there) and is untouched.
+// Criteria values are never echoed back -- the hint names the question and
+// the remedy only. Returns the first error's message, or null when every
+// spec is acceptable to Clef.
+export function validateQuestionsForCf(questions) {
+  for (const [name, spec] of Object.entries(questions ?? {})) {
+    if (spec?.type === "noul" && spec.criteria !== undefined && spec.criteria !== null) {
+      return `questions.${name}: noul question carries "criteria", which the clef provider rejects (HTTP 422); move the criteria text into "instructions"`;
+    }
+  }
+  return null;
+}
+
 // Resolve a model override to the URL route and the required body selector
 // for the Clef family. Throws before any request for anything else.
 export function resolveCfModel(model) {

@@ -135,6 +135,66 @@ try {
   // ends); wait for the child so it flushes V8 coverage before we do.
   const exitCode = await server.close();
   if (exitCode !== 0) fail(`server exited with code ${exitCode}`);
+
+  // Issue #202 regression: with JUDGE_PROVIDER=cloudflare-workers-ai, a noul
+  // question carrying criteria must return a fix-hint fallback envelope
+  // locally, before any request is sent (dummy credentials; the validation
+  // gate fires before dispatch, so no network happens). Same aggregate-hint
+  // convention as validateQuestions: the message names the question and the
+  // remedy, never the criteria values.
+  let cfServer;
+  try {
+    cfServer = await startServer({
+      env: {
+        ...process.env,
+        TYPESAFE_API_KEY: "",
+        JUDGE_PROVIDER: "cloudflare-workers-ai",
+        CLOUDFLARE_API_TOKEN: "smoke-test-token",
+        CLOUDFLARE_ACCOUNT_ID: "0".repeat(32),
+      },
+    });
+    await cfServer.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "smoke-server-cf", version: "0.0.0" },
+    });
+    cfServer.notify("notifications/initialized");
+
+    const rejected = await cfServer.request("tools/call", {
+      name: "judge",
+      arguments: {
+        state: { build: "green" },
+        questions: {
+          is_bug: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
+          clean: { type: "noul", instructions: "Is this green?" },
+        },
+      },
+    });
+    const cfText = rejected.result?.content?.[0]?.text;
+    if (typeof cfText !== "string") fail("clef noul-criteria call returned no text content");
+    let cfParsed;
+    try {
+      cfParsed = JSON.parse(cfText);
+    } catch {
+      fail(`clef noul-criteria output is not JSON: ${cfText.slice(0, 120)}`);
+    }
+    if (cfParsed.fallback !== true || typeof cfParsed.error !== "string") {
+      fail(`clef noul-criteria expected fallback envelope, got: ${cfText.slice(0, 120)}`);
+    }
+    if (!cfParsed.error.startsWith("questions.is_bug:")) {
+      fail(`fallback hint does not name the offending question: ${cfParsed.error.slice(0, 160)}`);
+    }
+    if (!cfParsed.error.includes('move the criteria text into "instructions"')) {
+      fail(`fallback hint does not state the remedy: ${cfParsed.error.slice(0, 160)}`);
+    }
+
+    const cfExit = await cfServer.close();
+    if (cfExit !== 0) fail(`clef provider server exited with code ${cfExit}`);
+  } catch (err) {
+    cfServer?.child.kill("SIGKILL");
+    fail(err.message);
+  }
+
   console.log("smoke-server: PASS");
   process.exit(0);
 } catch (err) {
