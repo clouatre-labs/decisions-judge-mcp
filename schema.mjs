@@ -32,7 +32,7 @@ const specFields = {
     .nullable()
     .optional()
     .describe(
-      "Narrow, self-contained, predicate-positive question text; one trait per question. Required for choice and score; a noul question may carry criteria instead.",
+      "Narrow, self-contained, predicate-positive question text; one trait per question. Required for choice, score, and noul.",
     ),
   // noul: {true, false} descriptions (optional). choice: {option: description|null}.
   // score: [level descriptions] (>= 2).
