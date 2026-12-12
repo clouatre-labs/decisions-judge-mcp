@@ -151,47 +151,56 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
   const cleanState = stripProtoKeys(state);
   const cleanQuestions = stripProtoKeys(questions);
   const cleanImages = stripProtoKeys(images);
-  // Images are validated before any request: each entry must be referenced
-  // by a noul/choice question as <name>, and each file is read, checked for
-  // PNG/JPEG magic bytes, 256-1568 px per side, and the 16 MiB cap, then
-  // base64-encoded (loadImagesFromPaths in core.mjs).
-  try {
-    validateImages(cleanQuestions, cleanImages);
-  } catch (err) {
-    const result = fallbackEnvelope(err && err.message ? err.message : "images validation failed");
-    emitDiagnostics(result);
-    return result;
-  }
+  // Pre-dispatch validation: each check returns an error message string or
+  // null; the first non-null message takes the single fallback return path
+  // below. Images are validated before any request (each entry must be
+  // referenced by a noul/choice question as <name>, PNG/JPEG magic bytes,
+  // 256-1568 px per side, 16 MiB cap), then loaded and base64-encoded into
+  // encodedImages as a side effect of its check.
   let encodedImages;
-  try {
-    encodedImages = loadImagesFromPaths(cleanImages);
-  } catch (err) {
-    const result = fallbackEnvelope(err && err.message ? err.message : "image loading failed");
-    emitDiagnostics(result);
-    return result;
+  let validationError = null;
+  const checks = [
+    () => {
+      try {
+        validateImages(cleanQuestions, cleanImages);
+        return null;
+      } catch (err) {
+        return err && err.message ? err.message : "images validation failed";
+      }
+    },
+    () => {
+      try {
+        encodedImages = loadImagesFromPaths(cleanImages);
+        return null;
+      } catch (err) {
+        return err && err.message ? err.message : "image loading failed";
+      }
+    },
+    // Specs are validated exactly once per call here, so every malformed spec
+    // returns the same fix-hint fallback and no request is sent.
+    () => validateQuestions(cleanQuestions),
+    // The clef request schema rejects criteria keys on noul questions
+    // (HTTP 422 server-side), so reject here, before any request, with a fix
+    // hint naming the offending question.
+    () => validateNoulCriteria(cleanQuestions),
+    // Serialize once and measure UTF-8 bytes (Buffer.byteLength), not UTF-16
+    // code units, so non-ASCII payloads cannot slip past the cap.
+    () => {
+      const serialized = JSON.stringify({ state: cleanState, questions: cleanQuestions });
+      return Buffer.byteLength(serialized, "utf8") > MAX_PAYLOAD_BYTES
+        ? "payload exceeds 256 KiB limit"
+        : null;
+    },
+  ];
+  for (const check of checks) {
+    const message = check();
+    if (message !== null) {
+      validationError = message;
+      break;
+    }
   }
-  // Specs are validated exactly once per call here, so every malformed spec
-  // returns the same fix-hint fallback and no request is sent.
-  const invalid = validateQuestions(cleanQuestions);
-  if (invalid) {
-    const result = fallbackEnvelope(invalid);
-    emitDiagnostics(result);
-    return result;
-  }
-  // The clef request schema rejects criteria keys on noul questions (HTTP 422
-  // server-side), so reject here, before any request, with a fix hint naming
-  // the offending question.
-  const noulInvalid = validateNoulCriteria(cleanQuestions);
-  if (noulInvalid) {
-    const result = fallbackEnvelope(noulInvalid);
-    emitDiagnostics(result);
-    return result;
-  }
-  // Serialize once and measure UTF-8 bytes (Buffer.byteLength), not UTF-16
-  // code units, so non-ASCII payloads cannot slip past the cap.
-  const serialized = JSON.stringify({ state: cleanState, questions: cleanQuestions });
-  if (Buffer.byteLength(serialized, "utf8") > MAX_PAYLOAD_BYTES) {
-    const result = fallbackEnvelope("payload exceeds 256 KiB limit");
+  if (validationError !== null) {
+    const result = fallbackEnvelope(validationError);
     emitDiagnostics(result);
     return result;
   }

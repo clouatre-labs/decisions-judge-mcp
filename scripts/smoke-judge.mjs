@@ -316,13 +316,19 @@ async function runOfflineClefTests() {
     }
 
     // Edge case: timeout_ms caps the whole request -- a hung stub call is
-    // interrupted by the provider's internal timer.
+    // interrupted by the provider's internal timer. AbortSignal.timeout does
+    // not keep the event loop alive, so the stub holds a keep-alive timer
+    // (a real transport's socket would) until the abort lands.
     {
       globalThis.fetch = (_url, init) =>
         new Promise((_resolve, reject) => {
+          const keepAlive = setTimeout(() => {}, 10_000);
           init?.signal?.addEventListener(
             "abort",
-            () => reject(init.signal.reason ?? new Error("aborted")),
+            () => {
+              clearTimeout(keepAlive);
+              reject(init.signal.reason ?? new Error("aborted"));
+            },
             { once: true },
           );
         });

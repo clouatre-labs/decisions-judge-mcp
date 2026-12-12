@@ -10,8 +10,8 @@
 // Clef is a rolling alias with no version pin.
 //
 // Minimal retry policy: only 429 and transport errors are retried; auth
-// (401/403) and other 4xx fail fast. Abort-aware via an AbortController
-// combining timeout_ms and the caller's signal.
+// (401/403) and other 4xx fail fast. Abort-aware via AbortSignal.any
+// composing the caller's signal and the timeout_ms cap.
 //
 // Any surfaced error string is scrubbed of the token and account id values
 // before reaching the caller.
@@ -48,22 +48,13 @@ export function resolveModel(model) {
   throw new Error(`cloudflare provider model must be "clef" or "clef-flash" (got "${model}")`);
 }
 
-// Cloudflare account ids are 32 hex chars; reject anything else (empty,
-// whitespace, path-unsafe characters) before URL interpolation.
-const ACCOUNT_ID_RE = /^[a-f0-9]{32}$/i;
-
-// Escape a literal for embedded use in a RegExp.
-function escapeRegExp(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 // Replace any occurrence of the token or account id values in an error string
 // with [redacted] so secrets never surface in fallback envelopes.
 function redactSecrets(text, secrets) {
   let out = text;
   for (const secret of secrets) {
     if (secret && secret.length > 0) {
-      out = out.replace(new RegExp(escapeRegExp(secret), "g"), "[redacted]");
+      out = out.replaceAll(secret, "[redacted]");
     }
   }
   return out;
@@ -126,117 +117,99 @@ function buildClefImages(images) {
 export async function clefJudge({ state, questions, images, model, timeout_ms, signal }) {
   const { route, selector } = resolveModel(model);
   const clefImages = buildClefImages(images);
+  // Env is validated once at server startup; here the values are only used.
   const token = process.env.CLOUDFLARE_API_TOKEN;
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-  if (!token) {
-    throw new Error("cloudflare provider requires CLOUDFLARE_API_TOKEN in the environment");
-  }
-  if (!accountId) {
-    throw new Error("cloudflare provider requires CLOUDFLARE_ACCOUNT_ID in the environment");
-  }
-  if (!ACCOUNT_ID_RE.test(accountId)) {
-    throw new Error("cloudflare provider requires CLOUDFLARE_ACCOUNT_ID to be a 32-character hex account id");
-  }
 
   const redact = (text) => redactSecrets(text, [token, accountId]);
 
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener("abort", onAbort, { once: true });
-  }
-  const timer = timeout_ms
-    ? setTimeout(() => controller.abort(), timeout_ms)
-    : undefined;
-  try {
-    if (controller.signal.aborted) throw new Error("request aborted");
-    const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${route}`;
-    const body = JSON.stringify({
-      model: selector,
-      state,
-      questions,
-      ...(clefImages.length > 0 ? { images: clefImages } : {}),
-    });
-    let lastErr = null;
-    for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
-      if (attempt > 0) {
-        let t;
-        let rejectAbort;
-        const onBackoffAbort = () => {
-          clearTimeout(t);
-          rejectAbort?.(new Error("request aborted"));
-        };
-        try {
-          await new Promise((resolve, reject) => {
-            rejectAbort = reject;
-            t = setTimeout(resolve, BACKOFF_MS * attempt);
-            controller.signal.addEventListener("abort", onBackoffAbort, { once: true });
-          });
-        } finally {
-          controller.signal.removeEventListener("abort", onBackoffAbort);
-        }
-        if (controller.signal.aborted) throw new Error("request aborted");
-      }
-      let res;
-      try {
-        res = await fetch(url, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body,
-          signal: controller.signal,
-        });
-      } catch (err) {
-        if (controller.signal.aborted) throw err;
-        lastErr = err;
-        continue;
-      }
-      if (res.status === 429 && attempt < RETRY_LIMIT) {
-        // Consume/cancel the 429 body before backing off.
-        try {
-          await res.arrayBuffer();
-        } catch {
-          res.body?.cancel().catch(() => {});
-        }
-        lastErr = new Error("cloudflare rate limited");
-        lastErr.status = res.status;
-        continue;
-      }
-      let parsed = null;
-      try {
-        parsed = await res.json();
-      } catch {
-        parsed = null;
-      }
-      if (!res.ok) {
-        const err = new Error(cfErrorEnvelopeMessage(parsed, redact) ?? "cloudflare request failed");
-        err.status = res.status;
-        throw err;
-      }
-      // Defensive unwrap of Cloudflare's REST envelope (result.{answers,
-      // model, usage}); unexpected shapes are errors, never crashes.
-      const result = parsed && typeof parsed === "object" ? parsed.result : undefined;
-      if (parsed?.success !== true || !isPlainObject(result) || !isPlainObject(result.answers)) {
-        const err = new Error(
-          cfErrorEnvelopeMessage(parsed, redact) ??
-            "cloudflare returned an unexpected response envelope",
-        );
-        err.status = res.status;
-        throw err;
-      }
-      return {
-        answers: result.answers,
-        model: result.model ?? route,
-        usage: result.usage,
-        fallback: false,
+  // Compose caller disconnect and the per-request timeout into one signal;
+  // either input may be undefined (AbortSignal.timeout only when a cap is set).
+  const sig = AbortSignal.any(
+    [signal, timeout_ms ? AbortSignal.timeout(timeout_ms) : undefined].filter(Boolean),
+  );
+  const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${route}`;
+  const body = JSON.stringify({
+    model: selector,
+    state,
+    questions,
+    ...(clefImages.length > 0 ? { images: clefImages } : {}),
+  });
+  let lastErr = null;
+  for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
+    if (attempt > 0) {
+      let t;
+      let rejectAbort;
+      const onBackoffAbort = () => {
+        clearTimeout(t);
+        rejectAbort?.(new Error("request aborted"));
       };
+      try {
+        await new Promise((resolve, reject) => {
+          rejectAbort = reject;
+          t = setTimeout(resolve, BACKOFF_MS * attempt);
+          sig.addEventListener("abort", onBackoffAbort, { once: true });
+        });
+      } finally {
+        sig.removeEventListener("abort", onBackoffAbort);
+      }
+      if (sig.aborted) throw new Error("request aborted");
     }
-    throw lastErr ?? new Error("cloudflare request failed");
-  } finally {
-    if (timer) clearTimeout(timer);
-    if (signal) signal.removeEventListener("abort", onAbort);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body,
+        signal: sig,
+      });
+    } catch (err) {
+      if (sig.aborted) throw err;
+      lastErr = err;
+      continue;
+    }
+    if (res.status === 429 && attempt < RETRY_LIMIT) {
+      // Consume/cancel the 429 body before backing off.
+      try {
+        await res.arrayBuffer();
+      } catch {
+        res.body?.cancel().catch(() => {});
+      }
+      lastErr = new Error("cloudflare rate limited");
+      lastErr.status = res.status;
+      continue;
+    }
+    let parsed = null;
+    try {
+      parsed = await res.json();
+    } catch {
+      parsed = null;
+    }
+    if (!res.ok) {
+      const err = new Error(cfErrorEnvelopeMessage(parsed, redact) ?? "cloudflare request failed");
+      err.status = res.status;
+      throw err;
+    }
+    // Defensive unwrap of Cloudflare's REST envelope (result.{answers,
+    // model, usage}); unexpected shapes are errors, never crashes.
+    const result = parsed && typeof parsed === "object" ? parsed.result : undefined;
+    if (parsed?.success !== true || !isPlainObject(result) || !isPlainObject(result.answers)) {
+      const err = new Error(
+        cfErrorEnvelopeMessage(parsed, redact) ??
+          "cloudflare returned an unexpected response envelope",
+      );
+      err.status = res.status;
+      throw err;
+    }
+    return {
+      answers: result.answers,
+      model: result.model ?? route,
+      usage: result.usage,
+      fallback: false,
+    };
   }
+  throw lastErr ?? new Error("cloudflare request failed");
 }
