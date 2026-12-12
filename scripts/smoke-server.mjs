@@ -6,7 +6,6 @@
 import { startServer } from "./lib/stdio-client.mjs";
 
 const CLEF_ENV = {
-  JUDGE_PROVIDER: "clef",
   CLOUDFLARE_API_TOKEN: "smoke-test-token",
   CLOUDFLARE_ACCOUNT_ID: "0".repeat(32),
 };

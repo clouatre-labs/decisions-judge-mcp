@@ -21,7 +21,7 @@ import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
-import { clefJudge, validateNoulCriteria } from "./providers/clef.mjs";
+import { clefJudge } from "./providers/clef.mjs";
 import { REGISTERED_PROMPTS } from "./prompts.mjs";
 import { questionsSchema } from "./schema.mjs";
 import {
@@ -33,13 +33,9 @@ import {
   validateQuestions,
 } from "./core.mjs";
 
-// Startup provider selection: JUDGE_PROVIDER is read exactly once, at server
-// startup. Only "clef" is accepted (default).
-const provider = process.env.JUDGE_PROVIDER || "clef";
-if (provider !== "clef") {
-  console.error(`JUDGE_PROVIDER must be "clef" (got "${provider}")`);
-  process.exit(1);
-}
+// Startup credential validation: misconfigured Cloudflare variables exit 1.
+// JUDGE_PROVIDER is no longer read; clef is the only backend and its value,
+// if set, is ignored.
 if (!process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_TOKEN.trim() === "") {
   console.error("CLOUDFLARE_API_TOKEN must be set to a non-empty value");
   process.exit(1);
@@ -67,7 +63,7 @@ const inputSchema = z.object({
     .positive()
     .max(60000)
     .optional()
-    .describe("Optional per-request timeout cap in ms (max 60000)."),
+    .describe("Optional per-request timeout cap in ms (1-60000; defaults to 60000)."),
   model: z
     .string()
     .min(1)
@@ -77,7 +73,7 @@ const inputSchema = z.object({
     .record(z.string().min(1), z.string().min(1))
     .optional()
     .describe(
-      'Optional map of asset name to local PNG/JPEG file path (256-1568 px, max 16 MiB, at most 4 images per request); each entry must be referenced as <name> in a noul or choice instruction, and score questions cannot reference images. Path must be accessible from the server filesystem.',
+      'Optional map of asset name to local PNG/JPEG/WebP file path (max 4 MiB and 16 megapixels per image, 8 MiB total, at most 4 images per request); each entry must be referenced as <name> in a noul or choice instruction, and score questions cannot reference images. Path must be accessible from the server filesystem.',
     ),
 });
 
@@ -151,53 +147,28 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
   const cleanState = stripProtoKeys(state);
   const cleanQuestions = stripProtoKeys(questions);
   const cleanImages = stripProtoKeys(images);
-  // Pre-dispatch validation: each check returns an error message string or
-  // null; the first non-null message takes the single fallback return path
-  // below. Images are validated before any request (each entry must be
-  // referenced by a noul/choice question as <name>, PNG/JPEG magic bytes,
-  // 256-1568 px per side, 16 MiB cap), then loaded and base64-encoded into
-  // encodedImages as a side effect of its check.
-  let encodedImages;
+  // Pre-dispatch validation, cheap checks first: question specs (including the
+  // merged noul instructions/criteria check), then the payload cap, then
+  // image cross-validation, then image loading (disk reads last). One try
+  // block; the first thrown message takes the single fallback return path
+  // below. No check sets state as a side effect.
+  let encodedImages = {};
   let validationError = null;
-  const checks = [
-    () => {
-      try {
-        validateImages(cleanQuestions, cleanImages);
-        return null;
-      } catch (err) {
-        return err && err.message ? err.message : "images validation failed";
-      }
-    },
-    () => {
-      try {
-        encodedImages = loadImagesFromPaths(cleanImages);
-        return null;
-      } catch (err) {
-        return err && err.message ? err.message : "image loading failed";
-      }
-    },
+  try {
     // Specs are validated exactly once per call here, so every malformed spec
     // returns the same fix-hint fallback and no request is sent.
-    () => validateQuestions(cleanQuestions),
-    // The clef request schema rejects criteria keys on noul questions
-    // (HTTP 422 server-side), so reject here, before any request, with a fix
-    // hint naming the offending question.
-    () => validateNoulCriteria(cleanQuestions),
+    const specError = validateQuestions(cleanQuestions);
+    if (specError !== null) throw new Error(specError);
     // Serialize once and measure UTF-8 bytes (Buffer.byteLength), not UTF-16
     // code units, so non-ASCII payloads cannot slip past the cap.
-    () => {
-      const serialized = JSON.stringify({ state: cleanState, questions: cleanQuestions });
-      return Buffer.byteLength(serialized, "utf8") > MAX_PAYLOAD_BYTES
-        ? "payload exceeds 256 KiB limit"
-        : null;
-    },
-  ];
-  for (const check of checks) {
-    const message = check();
-    if (message !== null) {
-      validationError = message;
-      break;
+    const serialized = JSON.stringify({ state: cleanState, questions: cleanQuestions });
+    if (Buffer.byteLength(serialized, "utf8") > MAX_PAYLOAD_BYTES) {
+      throw new Error("payload exceeds 256 KiB limit");
     }
+    validateImages(cleanQuestions, cleanImages);
+    encodedImages = loadImagesFromPaths(cleanImages);
+  } catch (err) {
+    validationError = err && err.message ? err.message : "request validation failed";
   }
   if (validationError !== null) {
     const result = fallbackEnvelope(validationError);

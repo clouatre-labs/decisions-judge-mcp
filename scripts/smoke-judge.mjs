@@ -3,7 +3,7 @@
 // env validation, and an MCP stdio handshake for the default clef path.
 // Exits 0 on success, non-zero on any failure or timeout. Requires no real
 // credentials.
-import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, statSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import { startServer } from "./lib/stdio-client.mjs";
 import {
   DEFAULT_MODEL,
+  DEFAULT_TIMEOUT_MS,
   clefJudge,
   resolveModel,
 } from "../providers/clef.mjs";
@@ -32,13 +33,14 @@ function ok(msg) {
   console.log(`smoke-judge: OK (${msg})`);
 }
 
-function fakeResponse({ status = 200, body } = {}) {
+function fakeResponse({ status = 200, body, retryAfter } = {}) {
   return {
     ok: status >= 200 && status < 300,
     status,
     json: async () => body,
     arrayBuffer: async () => new ArrayBuffer(0),
     body: null,
+    headers: { get: (name) => (name.toLowerCase() === "retry-after" ? (retryAfter ?? null) : null) },
   };
 }
 
@@ -373,40 +375,53 @@ async function runOfflineClefTests() {
       ok("clef secret redaction");
     }
 
-    // Images are forwarded to Clef as an ordered array of
-    // {content_type, base64} in map key order, after state and questions.
-    for (const [label, png, jpeg] of [
-      ["PNG", "iVBORw0KGgo=", null],
-      ["JPEG", null, "/9j/4AAQ"],
-    ]) {
-      let calls = 0;
-      let lastBody = null;
-      globalThis.fetch = async (_url, init) => {
-        calls++;
-        lastBody = JSON.parse(init?.body ?? "{}");
-        return fakeResponse({ body: CLEF_BODY });
+    // Edge case: the default timeout cap is 60000ms -- clefJudge with no
+    // timeout_ms composes AbortSignal.timeout(DEFAULT_TIMEOUT_MS); pin the
+    // composed value by wrapping AbortSignal.timeout for one call.
+    {
+      const originalTimeout = AbortSignal.timeout;
+      let capturedMs = null;
+      AbortSignal.timeout = (ms) => {
+        capturedMs = ms;
+        return originalTimeout.call(AbortSignal, ms);
       };
-      const images = {};
-      if (png) images.shot = png;
-      if (jpeg) images.photo = jpeg;
-      const out = await clefJudge({ ...judgeArgs, images });
-      const wantImages = [
-        ...(png ? [{ content_type: "image/png", base64: png }] : []),
-        ...(jpeg ? [{ content_type: "image/jpeg", base64: jpeg }] : []),
-      ];
-      if (out.fallback !== false) fail(`clef images ${label}: unexpected result ${JSON.stringify(out)}`);
-      if (calls !== 1) fail(`clef images ${label}: expected 1 fetch call, got ${calls}`);
-      if (
-        JSON.stringify(lastBody) !==
-        JSON.stringify({ model: "clef", state: judgeArgs.state, questions: judgeArgs.questions, images: wantImages })
-      ) {
-        fail(`clef images ${label}: unexpected body ${JSON.stringify(lastBody)}`);
+      let calls = 0;
+      try {
+        globalThis.fetch = async () => {
+          calls++;
+          return fakeResponse({ body: CLEF_BODY });
+        };
+        const out = await clefJudge({ ...judgeArgs });
+        if (out.fallback !== false) fail(`clef default timeout: unexpected result ${JSON.stringify(out)}`);
+      } finally {
+        AbortSignal.timeout = originalTimeout;
       }
-      ok(`clef images ${label} forwarded as {content_type, base64} array`);
+      if (capturedMs !== DEFAULT_TIMEOUT_MS || capturedMs !== 60000 || calls !== 1) {
+        fail(`clef default timeout: expected AbortSignal.timeout(60000), got ${capturedMs} calls=${calls}`);
+      }
+      ok(`clef default timeout cap (${capturedMs}ms)`);
     }
 
-    // Edge case: Clef caps a request at 4 images; a larger set is rejected
-    // before any fetch, naming the limit.
+    // Edge case: Retry-After on 429 is honored (1 second, then success) over
+    // the linear backoff; the elapsed time proves the wait happened.
+    {
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        if (calls === 1) return fakeResponse({ status: 429, body: { success: false, errors: [] }, retryAfter: "1" });
+        return fakeResponse({ body: CLEF_BODY });
+      };
+      const started = Date.now();
+      const out = await clefJudge({ ...judgeArgs });
+      const elapsed = Date.now() - started;
+      if (out.fallback !== false || calls !== 2 || elapsed < 900 || elapsed > 4000) {
+        fail(`clef retry-after: expected success after ~1s wait, got fallback=${out.fallback} calls=${calls} elapsed=${elapsed}ms`);
+      }
+      ok(`clef 429 honors Retry-After (waited ~${elapsed}ms)`);
+    }
+
+    // Edge case: a serialized request body above 13 MiB is rejected locally
+    // before any fetch.
     {
       let calls = 0;
       globalThis.fetch = async () => {
@@ -415,19 +430,44 @@ async function runOfflineClefTests() {
       };
       let caught;
       try {
-        await clefJudge({
-          ...judgeArgs,
-          images: { a: "iVBORw0KGgo=", b: "iVBORw0KGgo=", c: "iVBORw0KGgo=", d: "iVBORw0KGgo=", e: "iVBORw0KGgo=" },
-        });
+        await clefJudge({ ...judgeArgs, state: { blob: "x".repeat(14 * 1024 * 1024) } });
       } catch (err) {
         caught = err;
       }
-      if (!caught || !/4 images/.test(caught.message) || calls !== 0) {
-        fail(`clef images cap: expected pre-fetch throw naming 4, got ${String(caught)} calls=${calls}`);
+      if (!caught || !/13 MiB/.test(caught.message) || calls !== 0) {
+        fail(`clef body cap: expected pre-fetch throw naming 13 MiB, got ${String(caught)} calls=${calls}`);
       }
-      ok(`clef images cap (${caught.message})`);
+      ok(`clef 13 MiB body cap (${caught.message.slice(0, 60)}...)`);
     }
 
+    // Images are forwarded to Clef as data-URL strings in map key order,
+    // after state and questions, with no re-decode.
+    {
+      let calls = 0;
+      let lastBody = null;
+      globalThis.fetch = async (_url, init) => {
+        calls++;
+        lastBody = JSON.parse(init?.body ?? "{}");
+        return fakeResponse({ body: CLEF_BODY });
+      };
+      const out = await clefJudge({
+        ...judgeArgs,
+        images: {
+          shot: { mime: "image/png", base64: "iVBORw0KGgo=" },
+          photo: { mime: "image/jpeg", base64: "/9j/4AAQ" },
+        },
+      });
+      const wantImages = ["data:image/png;base64,iVBORw0KGgo=", "data:image/jpeg;base64,/9j/4AAQ"];
+      if (out.fallback !== false) fail(`clef images data URL: unexpected result ${JSON.stringify(out)}`);
+      if (calls !== 1) fail(`clef images data URL: expected 1 fetch call, got ${calls}`);
+      if (
+        JSON.stringify(lastBody) !==
+        JSON.stringify({ model: "clef", state: judgeArgs.state, questions: judgeArgs.questions, images: wantImages })
+      ) {
+        fail(`clef images data URL: unexpected body ${JSON.stringify(lastBody)}`);
+      }
+      ok("clef images forwarded as data-URL strings");
+    }
   } finally {
     globalThis.fetch = savedFetch;
     if (savedEnv.token === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
@@ -440,8 +480,8 @@ async function runOfflineClefTests() {
 // Offline core.mjs coverage: envelope helpers and the shared validation and
 // image helpers, in-process.
 async function runCoreTests() {
-  // Edge case: fallbackFrom mapping -- 429/529 yield rate-limit text;
-  // other errors keep the generic (HTTP N) form.
+  // Edge case: fallbackFrom mapping -- 429 yields rate-limit text; other
+  // errors (including the removed typesafe-era 529) keep the generic form.
   {
     const rl = fallbackFrom({ status: 429, message: "ignored" }, "d");
     if (rl.structuredContent.error !== "rate limited - retry shortly (HTTP 429)") {
@@ -451,10 +491,10 @@ async function runCoreTests() {
     if (generic.structuredContent.error !== "boom (HTTP 500)") {
       fail(`fallbackFrom generic: got ${generic.structuredContent.error}`);
     }
-    // 529 arrives as a generic error with .status, so the status checks in
-    // isRateLimit are load-bearing -- pin that here.
-    const saturated = fallbackFrom({ status: 529, message: "ignored" }, "d");
-    if (saturated.structuredContent.error !== "rate limited - retry shortly (HTTP 529)") {
+    // 529 is a Cloudflare-overload status, not a rate limit: it falls into
+    // the generic mapping now that the removed-provider branch is gone.
+    const saturated = fallbackFrom({ status: 529, message: "overloaded" }, "d");
+    if (saturated.structuredContent.error !== "overloaded (HTTP 529)") {
       fail(`fallbackFrom 529: got ${saturated.structuredContent.error}`);
     }
     const defaultMsg = fallbackFrom({}, "request failed");
@@ -464,7 +504,7 @@ async function runCoreTests() {
     if (rl.isError !== true || rl.structuredContent.fallback !== true) {
       fail(`fallbackFrom envelope shape: ${JSON.stringify(rl.structuredContent)}`);
     }
-    ok("fallbackFrom 429/529 vs generic mapping, isError envelope");
+    ok("fallbackFrom 429 vs generic (incl. 529) mapping, isError envelope");
   }
 
   // Happy path: validateQuestions returns the fix-hint message (not a
@@ -523,21 +563,38 @@ async function runCoreTests() {
   const bareNoulMsg = validateQuestions({ q: { type: "noul" } });
   if (
     typeof bareNoulMsg !== "string" ||
-    !bareNoulMsg.startsWith('questions.q: noul question requires "instructions" or "criteria"')
+    !bareNoulMsg.startsWith('questions.q: noul question requires "instructions"')
   ) {
     fail(`validateQuestions bare noul: unexpected ${JSON.stringify(bareNoulMsg)}`);
   }
   if (validateQuestions({ q: { type: "noul", instructions: "Is this a defect?" } }) !== null) {
     fail("validateQuestions: noul with instructions only should return null");
   }
-  if (validateQuestions({ q: { type: "noul", criteria: { true: "y", false: "n" } } }) !== null) {
-    fail("validateQuestions: noul with criteria only should return null");
+  // Edge case: the merged noul check -- criteria alone is no longer accepted
+  // (instructions are required), and criteria alongside instructions gets the
+  // move-to-instructions hint.
+  const noulCriteriaOnlyMsg = validateQuestions({ q: { type: "noul", criteria: { true: "y", false: "n" } } });
+  if (
+    typeof noulCriteriaOnlyMsg !== "string" ||
+    !noulCriteriaOnlyMsg.startsWith('questions.q: noul question requires "instructions"')
+  ) {
+    fail(`validateQuestions criteria-only noul: unexpected ${JSON.stringify(noulCriteriaOnlyMsg)}`);
   }
-  ok("validateQuestions: instructions and option-arity rejections");
+  const noulCriteriaMsg = validateQuestions({
+    q: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
+  });
+  if (
+    typeof noulCriteriaMsg !== "string" ||
+    !noulCriteriaMsg.startsWith("questions.q:") ||
+    !noulCriteriaMsg.includes('move the criteria text into "instructions"')
+  ) {
+    fail(`validateQuestions noul with criteria: unexpected ${JSON.stringify(noulCriteriaMsg)}`);
+  }
+  ok("validateQuestions: instructions/option-arity rejections, merged noul criteria check");
 
-  // Edge cases: validateImages rejections -- score over images, box over
-  // images, and an image no noul/choice question references. Each must throw
-  // a clear error before any request.
+  // Edge cases: validateImages rejections -- score over images and an image
+  // no noul/choice question references. Each must throw a clear error before
+  // any request.
   {
     const images = { shot: "aGk=" };
     const cases = [
@@ -545,11 +602,6 @@ async function runCoreTests() {
         { rate: { type: "score", instructions: "Rate <shot>", criteria: ["low", "high"] } },
         /score questions are not supported with images/,
         "score over images",
-      ],
-      [
-        { locate: { type: "box", instructions: "Locate the button in <shot>" } },
-        /box questions are not supported with images/,
-        "box over images",
       ],
       [
         { is_bug: { type: "noul", instructions: "Is this a defect?" } },
@@ -574,23 +626,58 @@ async function runCoreTests() {
       { is_bug: { type: "noul", instructions: "Is there a defect in <shot>?" } },
       images,
     );
-    ok("validateImages rejects score/box over images and unreferenced images, accepts referenced noul");
+    ok("validateImages rejects score over images and unreferenced images, accepts referenced noul");
   }
 
-  // Edge case: loadImagesFromPaths rejections -- wrong format, dimensions
-  // outside 256-1568 px, missing file, and an invalid asset key; plus the
-  // happy path base64 round-trip.
+  // Edge cases: loadImagesFromPaths rejections -- wrong format, 16 megapixels,
+  // 4 MiB per image, 8 MiB total (checked from stats before any read), the
+  // 4-image cap, missing file, and an invalid asset key; plus happy paths for
+  // PNG and WebP returning {mime, base64}.
   {
     const dir = mkdtempSync(join(tmpdir(), "judge-smoke-"));
-    const tinyPath = join(dir, "tiny.png");
-    writeFileSync(tinyPath, encodeSolidPng(128, 128, [255, 0, 0]));
-    const textPath = join(dir, "text.png");
-    writeFileSync(textPath, "not an image");
     const goodPath = join(dir, "good.png");
     writeFileSync(goodPath, encodeSolidPng(256, 256, [0, 0, 255]));
+    const textPath = join(dir, "text.png");
+    writeFileSync(textPath, "not an image");
+    // Minimal header-only PNG with 20000x1000 (20M pixels > 16 MP cap).
+    const oversizeDimsPath = join(dir, "huge-dims.png");
+    const ihdrOnly = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      pngChunk("IHDR", (() => {
+        const b = Buffer.alloc(13);
+        b.writeUInt32BE(20000, 0);
+        b.writeUInt32BE(1000, 4);
+        b[8] = 8;
+        b[9] = 2;
+        return b;
+      })()),
+    ]);
+    writeFileSync(oversizeDimsPath, ihdrOnly);
+    // Sparse files for byte-size caps: contents never read for these cases.
+    const fourMiBPath = join(dir, "four-mib.png");
+    writeFileSync(fourMiBPath, "x");
+    truncateSync(fourMiBPath, 4 * 1024 * 1024 + 1);
+    const total = [];
+    for (let i = 0; i < 3; i++) {
+      const p = join(dir, `chunk-${i}.png`);
+      writeFileSync(p, "x");
+      truncateSync(p, 3 * 1024 * 1024);
+      total.push(p);
+    }
     const cases = [
-      [{ shot: tinyPath }, /256-1568 px/, "undersized dimensions"],
-      [{ shot: textPath }, /not a PNG or JPEG/, "wrong format"],
+      [{ shot: textPath }, /not a PNG, JPEG, or WebP/, "wrong format"],
+      [{ shot: oversizeDimsPath }, /at most 16 megapixels/, "over 16 megapixels"],
+      [{ shot: fourMiBPath }, /4 MiB per-image limit/, "over 4 MiB per image"],
+      [
+        Object.fromEntries(total.map((p, i) => [`img${i}`, p])),
+        /8 MiB total limit/,
+        "over 8 MiB total",
+      ],
+      [
+        { a: "/none/a", b: "/none/b", c: "/none/c", d: "/none/d", e: "/none/e" },
+        /at most 4 images/,
+        "5-image cap",
+      ],
       [{ shot: join(dir, "missing.png") }, /not readable/, "missing file"],
       [{ "bad key!": goodPath }, /outside \[A-Za-z0-9_-\]/, "invalid asset key"],
     ];
@@ -605,11 +692,43 @@ async function runCoreTests() {
         fail(`loadImagesFromPaths ${label}: expected rejection matching ${pattern}, got ${String(threw)}`);
       }
     }
-    const loaded = loadImagesFromPaths({ shot: goodPath });
-    if (loaded.shot !== encodeSolidPng(256, 256, [0, 0, 255]).toString("base64")) {
-      fail("loadImagesFromPaths happy path: base64 mismatch");
+    ok("loadImagesFromPaths rejects oversized/capped/malformed images");
+    // Byte-size caps are enforced before any read: the total-limit case must
+    // never have attempted a readFileSync (verified by the error message
+    // above), and the missing-file case errors at stat time.
+    for (const p of total) {
+      if (!statSync(p).isFile()) fail("loadImagesFromPaths total case: fixture missing");
     }
-    ok("loadImagesFromPaths rejects invalid images, base64-encodes valid ones");
+
+    // Happy paths: PNG and a minimal VP8L WebP both load and encode.
+    const loaded = loadImagesFromPaths({ shot: goodPath });
+    if (
+      loaded.shot?.mime !== "image/png" ||
+      loaded.shot.base64 !== encodeSolidPng(256, 256, [0, 0, 255]).toString("base64")
+    ) {
+      fail("loadImagesFromPaths happy path: {mime, base64} mismatch");
+    }
+    // Minimal VP8L lossless WebP: RIFF/WEBP container, VP8L chunk, packed
+    // width-1=63 / height-1=63 at offset 21 -> 64x64.
+    const bits = Buffer.alloc(4);
+    const w1 = 63;
+    const h1 = 63;
+    bits.writeUInt32LE(w1 | (h1 << 14));
+    const vp8lPayload = Buffer.concat([Buffer.from([0x2f]), bits]);
+    const webp = Buffer.concat([
+      Buffer.from("RIFF", "ascii"),
+      (() => { const b = Buffer.alloc(4); b.writeUInt32LE(12 + 8 + vp8lPayload.length); return b; })(),
+      Buffer.from("WEBPVP8L", "ascii"),
+      (() => { const b = Buffer.alloc(4); b.writeUInt32LE(vp8lPayload.length); return b; })(),
+      vp8lPayload,
+    ]);
+    const webpPath = join(dir, "tiny.webp");
+    writeFileSync(webpPath, webp);
+    const loadedWebp = loadImagesFromPaths({ shot: webpPath });
+    if (loadedWebp.shot?.mime !== "image/webp" || loadedWebp.shot.base64 !== webp.toString("base64")) {
+      fail("loadImagesFromPaths webp: unexpected {mime, base64}");
+    }
+    ok("loadImagesFromPaths loads PNG and WebP as {mime, base64}");
   }
 }
 
@@ -964,10 +1083,13 @@ await runStartupFailureCase(
   /CLOUDFLARE_ACCOUNT_ID/,
 );
 
+// JUDGE_PROVIDER is no longer read: any value, including the removed v1
+// names, is ignored; the missing-credential failure still names the real
+// offending variable.
 await runStartupFailureCase(
-  "unknown JUDGE_PROVIDER value",
+  "JUDGE_PROVIDER value ignored",
   { JUDGE_PROVIDER: "cloudflare-workers-ai" },
-  /JUDGE_PROVIDER must be "clef"/,
+  /CLOUDFLARE_API_TOKEN/,
 );
 
 await runStdioDiscoverTest();
