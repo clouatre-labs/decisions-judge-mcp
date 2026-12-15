@@ -32,8 +32,6 @@ import {
 } from "./core.mjs";
 
 // Startup credential validation: misconfigured Cloudflare variables exit 1.
-// JUDGE_PROVIDER is no longer read; clef is the only backend and its value,
-// if set, is ignored.
 if (!process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_TOKEN.trim() === "") {
   console.error("CLOUDFLARE_API_TOKEN must be set to a non-empty value");
   process.exit(1);
@@ -50,7 +48,7 @@ const inputSchema = z.object({
   state: z
     .union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string()])
     .describe(
-      "Application state the questions judge, as a JSON object or array; not a serialized JSON string.",
+      "Application state the questions judge, as a JSON object, array, or JSON string.",
     ),
   questions: questionsSchema.describe(
     'Map of name to question spec, passed as an object (never a serialized JSON string): {name: {type: "noul"|"choice"|"score", instructions: "...", criteria?}}. Example: {is_bug: {type: "noul", instructions: "Is this a defect?"}}. score questions cannot reference images.',
@@ -71,7 +69,7 @@ const inputSchema = z.object({
     .record(z.string().min(1), z.string().min(1))
     .optional()
     .describe(
-      'Optional map of asset name to local PNG/JPEG/WebP file path (max 4 MiB and 16 megapixels per image; clef/clef-flash: at most 4 images and 8 MiB total, clef-2: at most 12 images and 16 MiB total); each entry must be referenced as <name> in a noul or choice instruction, and score questions cannot reference images. Path must be accessible from the server filesystem.',
+      "Optional map of asset name to local PNG/JPEG/WebP file path (max 4 MiB and 16 megapixels per image); each entry must be referenced as <name> in a noul or choice instruction, and score questions cannot reference images.",
     ),
 });
 
