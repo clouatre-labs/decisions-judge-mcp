@@ -48,8 +48,8 @@ try {
   if (!modelDesc.includes("clef-flash") || !modelDesc.includes("default clef")) {
     fail("model field description does not state the clef model contract");
   }
-  if (!String(props.state?.description ?? "").includes("object or array")) {
-    fail("state field description does not advise object-or-array state");
+  if (!String(props.state?.description ?? "").includes("JSON object, array, or JSON string")) {
+    fail("state field description does not advise object, array, or JSON string state");
   }
   // Issue #193: descriptions must preempt recurring caller mistakes.
   const qDesc = String(props.questions?.description ?? "");

@@ -16,14 +16,16 @@ export const entryType = z.union([
 // refinement-stage fix hints working (a base-parse failure inside the union
 // would collapse every hint into a bare "Invalid input" wrapper).
 const specFields = {
-  // Base-required, so the advertised schema carries required: ["type"]; the
-  // custom field error keeps the caller-visible fix hint instead of a bare
-  // zod "required" error.
+  // Schema-optional so a missing type reaches the refinement-stage fix hint
+  // (a base-parse failure would collapse the union's error into a bare
+  // wrapper message); the custom field error keeps the caller-visible fix
+  // hint for non-string values instead of a bare zod "invalid_type" error.
   type: z
     .enum(["noul", "choice", "score"], {
       error: (iss) =>
         iss.input === undefined ? 'missing "type" (noul|choice|score)' : undefined,
     })
+    .optional()
     .describe(
       "noul = yes/no probability; choice = pick an option; score = ordered rating.",
     ),
@@ -70,20 +72,28 @@ const specError = {
 };
 
 const specRefinements = (spec, ctx) => {
+  // Missing type surfaces as the named fix hint (see specFields.type).
+  if (spec.type === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["type"],
+      message: 'missing "type" (noul|choice|score)',
+    });
+  }
   // API limit: choice questions accept at most 255 options.
-    if (
-      spec.type === "choice" &&
-      spec.criteria &&
-      !Array.isArray(spec.criteria) &&
-      Object.keys(spec.criteria).length > 255
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["criteria"],
-        message:
-          "choice criteria supports at most 255 options; reduce options or split into multiple choice questions",
-      });
-    }
+  if (
+    spec.type === "choice" &&
+    spec.criteria &&
+    !Array.isArray(spec.criteria) &&
+    Object.keys(spec.criteria).length > 255
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["criteria"],
+      message:
+        "choice criteria supports at most 255 options; reduce options or split into multiple choice questions",
+    });
+  }
   // API limit: score questions accept at most 10 levels (kept out of the
   // zod .max() so the union still parses and this hint names the limit).
   if (Array.isArray(spec.criteria) && spec.criteria.length > 10) {
@@ -97,6 +107,9 @@ const specRefinements = (spec, ctx) => {
 };
 
 // Advertised spec: "type" is required in the JSON Schema served by tools/list.
+// The same spec carries the refinement-stage fix hints (API limits): the
+// caller-visible messages live here only, one shape for both advertising and
+// hints.
 export const questionSpec = z
   .strictObject(
     {
@@ -108,45 +121,13 @@ export const questionSpec = z
   )
   .superRefine(specRefinements);
 
-// Hint spec: same shape and unknown-key rejection, but without descriptions
-// (the strict variant carries those into the advertised schema) and with
-// "type" schema-optional so a missing type surfaces as the refinement-stage
-// fix hint; the strict variant's base-parse failure would otherwise collapse
-// the union's error into a bare wrapper message.
-const questionSpecHints = z
-  .strictObject(
-    {
-      // Deliberately shapeless except for "type": this branch exists for the
-      // parse-time fix hints, not for advertising (the strict variant carries
-      // the full field shapes); field-shape mismatches surface as the named
-      // validateQuestions hints or the fallback envelope instead.
-      type: z
-        .enum(["noul", "choice", "score"], {
-          error: (iss) =>
-            iss.input === undefined ? 'missing "type" (noul|choice|score)' : undefined,
-        })
-        .optional(),
-      instructions: z.unknown().optional(),
-      criteria: z.unknown().optional(),
-    },
-    specError,
-  )
-  .superRefine((spec, ctx) => {
-    if (spec.type === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["type"],
-        message: 'missing "type" (noul|choice|score)',
-      });
-    }
-  });
-
-// Questions map with pre-parse fix hints: an array (or other non-map) reaches
-// the caller as a named hint rather than a bare zod "expected object" error.
+// Questions map with pre-parse fix hints: an array (or null) reaches the
+// caller as a named hint rather than a bare zod "expected object" error.
+// Spec-level hints (missing type, unknown keys, API limits) come from
+// questionSpec itself; no parallel hints variant is needed.
 export const questionsSchema = z
   .union([
     z.record(z.string().min(1), questionSpec),
-    z.record(z.string().min(1), questionSpecHints),
     z.array(z.unknown()),
     z.null(),
   ])
@@ -163,35 +144,5 @@ export const questionsSchema = z
         code: "custom",
         message: 'expected a map of named question specs; use {name: {type: "noul", instructions: "..."}}',
       });
-      return;
-    }
-    // API limits checked here (not only inside the spec refinements) so a
-    // spec that fails a limit while passing the hint variant's parse still
-    // reaches the caller as a named hint instead of a union wrapper error.
-    for (const [name, spec] of Object.entries(qs)) {
-      // API limit: choice questions accept at most 255 options.
-      if (
-        spec.type === "choice" &&
-        spec.criteria &&
-        !Array.isArray(spec.criteria) &&
-        Object.keys(spec.criteria).length > 255
-      ) {
-        ctx.addIssue({
-          code: "custom",
-          path: [name, "criteria"],
-          message:
-            "choice criteria supports at most 255 options; reduce options or split into multiple choice questions",
-        });
-      }
-      // API limit: score questions accept at most 10 levels (kept out of the
-      // zod .max() so the union still parses and this hint names the limit).
-      if (Array.isArray(spec.criteria) && spec.criteria.length > 10) {
-        ctx.addIssue({
-          code: "custom",
-          path: [name, "criteria"],
-          message:
-            "score criteria supports at most 10 levels; reduce levels or split into multiple score questions",
-        });
-      }
     }
   });

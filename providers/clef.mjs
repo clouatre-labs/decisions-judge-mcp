@@ -4,8 +4,8 @@
 // {model, state, questions[, images]}, where `model` is the required body
 // selector ("clef", "clef-2" or "clef-flash"). Only clef | clef-2 | clef-flash (also accepted
 // as full @cf/cloudflare/<id> forms) are accepted as a model override;
-// anything else is rejected before the request. `images` is an array of at
-// most 4 data-URL strings (data:image/<fmt>;base64,...), present only when
+// anything else is rejected before the request. `images` is an array of
+// data-URL strings (data:image/<fmt>;base64,...), present only when
 // images are supplied. The response is unwrapped from
 // result.{answers, model, usage}. Clef is a rolling alias with no version pin.
 //
