@@ -1440,18 +1440,13 @@ async function runStdioDefaultPathTest() {
   }
   ok("noul criteria other shapes rejected with shape hint");
 
-  // Edge case: a state object nested deep enough to overflow the call stack
-  // during sanitization must land in the fallback envelope, not crash the
-  // server process (the recursion now runs inside the handler's try block).
-  // Depth is tuned to the Node 22/26 CI matrix stack limits: 5000 is the
-  // smallest depth that overflows stripProtoKeys on BOTH runtimes while the
-  // client-side JSON.stringify/JSON.parse of the request still survive
-  // (probed empirically: Node 22 overflows JSON.stringify at ~8000, Node 26
-  // only much deeper; stripProtoKeys overflows at >=5000 on both). 20000
-  // would kill the client's stringify on Node 22 before the request is sent.
+  // Edge case: state nested just past the explicit 100-level nesting limit
+  // must land in the fallback envelope with the fix hint, and the server must
+  // stay responsive. 101 levels is far below any stack limit, so the client's
+  // JSON.stringify handles it trivially on every runtime.
   const deepState = {};
   let deepCursor = deepState;
-  for (let i = 0; i < 5000; i++) {
+  for (let i = 0; i < 101; i++) {
     deepCursor.a = {};
     deepCursor = deepCursor.a;
   }
@@ -1463,8 +1458,9 @@ async function runStdioDefaultPathTest() {
   } catch {
     stdioFail(`deep-state content is not JSON: ${String(textDeep).slice(0, 200)}`);
   }
-  if (payloadDeep.fallback !== true || typeof payloadDeep.error !== "string") {
-    stdioFail(`deep state: expected fallback envelope, got: ${String(textDeep).slice(0, 200)}`);
+  if (payloadDeep.fallback !== true || typeof payloadDeep.error !== "string" ||
+    !payloadDeep.error.includes("state nesting exceeds 100 levels")) {
+    stdioFail(`deep state: expected nesting-limit fallback, got: ${String(textDeep).slice(0, 200)}`);
   }
   const exitCodeDeepProbe = await client.request("tools/list");
   if (exitCodeDeepProbe.error) {
