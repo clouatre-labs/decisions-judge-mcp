@@ -1,6 +1,7 @@
 // Smoke test for the MCP stdio server (no network): starts server.mjs with
-// dummy credentials, calls the judge tool with a pre-dispatch-invalid noul
-// question expecting a fallback envelope, and calls it with invalid input expecting a
+// dummy credentials, calls the judge tool with a malformed question expecting
+// an SDK input-validation tool error, calls it with an unreferenced image
+// expecting a fallback envelope, and calls it with invalid input expecting a
 // tool error. Exits 0 on success, non-zero on any failure or timeout.
 import { startServer } from "./lib/stdio-client.mjs";
 
@@ -60,12 +61,12 @@ try {
     fail("images field description lacks the reference and score-exclusion rules");
   }
 
-  // Act: a noul question whose criteria carries an extra key is rejected
-  // locally with a fallback envelope before any request is sent (dummy
-  // credentials; the validation gate fires before dispatch, so no network
-  // happens). The hint names the question and the remedy, never the criteria
-  // values.
-  const ok = await server.request("tools/call", {
+  // Act: a noul question whose criteria carries an extra key is rejected by
+  // the SDK input-schema validation (the single validation layer) as a tool
+  // error before the handler runs -- no network call happens (dummy
+  // credentials). The hint names the question and the remedy, never the
+  // criteria values.
+  const malformed = await server.request("tools/call", {
     name: "judge",
     arguments: {
       state: { build: "green" },
@@ -73,6 +74,27 @@ try {
         is_bug: { type: "noul", instructions: "Is this a defect?", criteria: { true: "a", false: "b", maybe: "c" } },
         clean: { type: "noul", instructions: "Is this green?" },
       },
+    },
+  });
+  const malformedText = malformed.result?.content?.[0]?.text;
+  if (!malformed.result?.isError || typeof malformedText !== "string") {
+    fail(`expected tool error for malformed question, got: ${JSON.stringify(malformed.result).slice(0, 200)}`);
+  }
+  if (!malformedText.includes('{true: description, false: description}') || !/questions\.is_bug/.test(malformedText)) {
+    fail(`input-validation error does not name the question and remedy: ${malformedText.slice(0, 200)}`);
+  }
+
+  // Act: an unreferenced image entry is rejected inside the handler with a
+  // fallback envelope (this exercises the handler's own fallback path that
+  // the input-validation rejection above skips).
+  const ok = await server.request("tools/call", {
+    name: "judge",
+    arguments: {
+      state: { build: "green" },
+      questions: {
+        clean: { type: "noul", instructions: "Is this green?" },
+      },
+      images: { shot: "definitely-missing.png" },
     },
   });
   const text = ok.result?.content?.[0]?.text;
@@ -86,10 +108,10 @@ try {
   if (parsed.fallback !== true || typeof parsed.error !== "string") {
     fail(`expected fallback envelope, got: ${text.slice(0, 120)}`);
   }
-  if (!parsed.error.startsWith("questions.is_bug:")) {
-    fail(`fallback hint does not name the offending question: ${parsed.error.slice(0, 160)}`);
+  if (!parsed.error.startsWith('images map entry "shot"')) {
+    fail(`fallback hint does not name the offending image: ${parsed.error.slice(0, 160)}`);
   }
-  if (!parsed.error.includes('{true: description, false: description}')) {
+  if (!parsed.error.includes("not referenced by any noul or choice question")) {
     fail(`fallback hint does not state the remedy: ${parsed.error.slice(0, 160)}`);
   }
 

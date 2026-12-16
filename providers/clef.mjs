@@ -1,26 +1,18 @@
 // Clef provider for the judge tool via Cloudflare Workers AI.
 //
 // POST /client/v4/accounts/{id}/ai/run/@cf/cloudflare/clef with a flat body
-// {model, state, questions[, images]}, where `model` is the required body
-// selector ("clef", "clef-2" or "clef-flash"). Only clef | clef-2 | clef-flash (also accepted
-// as full @cf/cloudflare/<id> forms) are accepted as a model override;
-// anything else is rejected before the request. `images` is an array of
-// data-URL strings (data:image/<fmt>;base64,...), present only when
-// images are supplied. The response is unwrapped from
-// result.{answers, model, usage}. Clef is a rolling alias with no version pin.
-//
-// Minimal retry policy: only 429 and transport errors are retried; auth
-// (401/403) and other 4xx fail fast. Retry-After on 429 is honored (seconds
-// or HTTP-date, clamped) with linear backoff as the fallback. Abort-aware via
-// AbortSignal.any composing the caller's signal and the timeout_ms cap
-// (default 60000ms). The serialized request body is passed through without a
-// size cap: Cloudflare does not enforce the documented 13 MiB limit live
-// (verified 2026-12: a 21.8 MB body was accepted), and clef-2's documented
-// 16 MiB decoded-image total could not be sent under the local cap. Image
-// limits remain enforced per-image and per-model (loadImagesFromPaths).
-//
-// Any surfaced error string is scrubbed of the token and account id values
-// before reaching the caller.
+// {model, state, questions[, images]}; `model` is the required body selector.
+// `images` is an array of data-URL strings, present only when images are
+// supplied. The response is unwrapped from result.{answers, model, usage}.
+// Only 429 and transport errors are retried; auth (401/403) and other 4xx
+// fail fast. Retry-After on 429 is honored (seconds or HTTP-date, clamped)
+// with linear backoff as the fallback. The serialized request body is passed
+// through without a size cap: Cloudflare does not enforce the documented
+// 13 MiB limit live (verified 2026-12: a 21.8 MB body was accepted), and
+// clef-2's documented 16 MiB decoded-image total could not be sent under the
+// local cap. Image limits remain enforced per-image and per-model
+// (loadImagesFromPaths). Any surfaced error string is scrubbed of the token
+// and account id values before reaching the caller.
 
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -32,8 +24,7 @@ const RETRY_AFTER_MAX_MS = 10_000;
 export const DEFAULT_TIMEOUT_MS = 60_000;
 export const DEFAULT_MODEL = "@cf/cloudflare/clef";
 
-// Resolve a model override to the URL route and the required body selector
-// for the Clef family. Throws before any request for anything else.
+// Resolve a model override; throws before any request for anything else.
 export function resolveModel(model) {
   if (model === undefined || model === "clef" || model === "@cf/cloudflare/clef") {
     return { route: DEFAULT_MODEL, selector: "clef" };
@@ -58,16 +49,15 @@ export const IMAGE_LIMITS = {
   "clef-2": { maxImages: 12, maxTotalDecodedBytes: 16 * 1024 * 1024 },
 };
 
-// Image limits for a request: the model override wins, otherwise the
-// JUDGE_MODEL environment variable, otherwise clef. Unknown values are
-// rejected here (via resolveModel, same error text) before any image check.
+// Model override wins, else JUDGE_MODEL, else clef; unknown values are
+// rejected (same error text as resolveModel) before any image check.
 export function imageLimitsFor(model) {
   const { selector } = resolveModel(model ?? process.env.JUDGE_MODEL);
   return IMAGE_LIMITS[selector];
 }
 
-// Replace any occurrence of the token or account id values in an error string
-// with [redacted] so secrets never surface in fallback envelopes.
+// Replace any occurrence of the token or account id values in an error
+// string with [redacted].
 function redactSecrets(text, secrets) {
   let out = text;
   for (const secret of secrets) {
@@ -78,10 +68,8 @@ function redactSecrets(text, secrets) {
   return out;
 }
 
-// Total: never throws, whatever shape `body` takes. Any malformed errors[]
-// (non-array, non-object items, non-string message, missing message) degrades
-// to a best-effort string or null so the HTTP-status error mapping always has
-// a usable fallback.
+// Never throws: malformed errors[] degrades to null so the HTTP-status
+// mapping always has a usable fallback.
 function cfErrorEnvelopeMessage(body, redact) {
   try {
     if (Array.isArray(body?.errors) && body.errors.length > 0) {
@@ -93,22 +81,16 @@ function cfErrorEnvelopeMessage(body, redact) {
         .filter(Boolean);
       if (messages.length > 0) return messages.join("; ");
     }
-  } catch {
-    // Intentionally swallowed: the caller falls back to the HTTP status and
-    // generic text.
-  }
+  } catch {}
   return null;
 }
 
 // Cloudflare 429 error-envelope codes that mean the daily free allocation is
-// exhausted (model capacity / daily free tier). Unlike an ordinary rate limit,
-// retrying cannot help, so these fail fast without any backoff.
+// exhausted: retrying cannot help, so these fail fast without any backoff.
 const QUOTA_CODES = new Set([3036, 4006]);
 
-// Inspect a parsed 429 body for errors[].code entries in QUOTA_CODES. Returns
-// the redacted Cloudflare message when found, null otherwise (or for any
-// malformed shape). Never throws: JSON parsing happens at the call site and
-// any non-object body degrades to null here.
+// Inspect a parsed 429 body for QUOTA_CODES entries; redacted message or
+// null. Never throws on malformed shapes.
 function cfQuotaMessage(parsed, redact) {
   try {
     if (!isPlainObject(parsed) || !Array.isArray(parsed.errors)) return null;
@@ -118,15 +100,12 @@ function cfQuotaMessage(parsed, redact) {
         return redact(raw);
       }
     }
-  } catch {
-    // Intentionally swallowed: quota detection is best-effort.
-  }
+  } catch {}
   return null;
 }
 
-// Build the fail-fast error for a quota-exhausted 429: carries the
-// quotaExhausted flag so core.mjs fallbackFrom maps it to the
-// allocation-exhausted message instead of the retry-shortly text.
+// quotaExhausted makes core.mjs fallbackFrom use the allocation-exhausted
+// message instead of retry-soon text.
 function quotaError(message, status) {
   const err = new Error(message);
   err.status = status;
@@ -134,21 +113,18 @@ function quotaError(message, status) {
   return err;
 }
 
-// A usable answers payload is a plain (non-null, non-array) object; arrays and
-// other exotic objects fail the check and fall into the fallback envelope.
+// A usable answers payload is a plain (non-null, non-array) object.
 function isPlainObject(value) {
   return Object.prototype.toString.call(value) === "[object Object]";
 }
 
-// Build the Clef `images` array: data-URL strings in map key order, straight
-// from the loader's {mime, base64} output (no re-decode).
 function buildClefImages(images) {
   if (!images || typeof images !== "object") return [];
   return Object.keys(images).map((name) => `data:${images[name].mime};base64,${images[name].base64}`);
 }
 
-// Retry-After from a 429 response: integer seconds or an HTTP-date. Returns
-// the wait in ms clamped to the retry budget, or null when absent/unparsable.
+// Retry-After: integer seconds or HTTP-date, ms clamped to the retry budget,
+// or null when absent/unparsable.
 function retryAfterMs(value, now = Date.now()) {
   if (typeof value !== "string" || value === "") return null;
   const seconds = Number(value);
@@ -163,20 +139,16 @@ function retryAfterMs(value, now = Date.now()) {
 }
 
 export async function clefJudge({ state, questions, images, model, timeout_ms, signal }) {
-  // Request-level model wins; otherwise JUDGE_MODEL provides a deployment
-  // default; otherwise clef. Unknown values are rejected before any request.
   const selected = model ?? process.env.JUDGE_MODEL;
   const { route, selector } = resolveModel(selected);
   const clefImages = buildClefImages(images);
-  // Env is validated once at server startup; here the values are only used.
   const token = process.env.CLOUDFLARE_API_TOKEN;
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 
   const redact = (text) => redactSecrets(text, [token, accountId]);
 
-  // Compose caller disconnect and the per-request timeout into one signal;
-  // either input may be undefined. The timeout cap always applies (default
-  // 60000ms), so a stalled Cloudflare request can never wait forever.
+  // Caller disconnect and the timeout cap (default 60000ms) compose into one
+  // signal, so a stalled Cloudflare request can never wait forever.
   const sig = AbortSignal.any(
     [signal, AbortSignal.timeout(timeout_ms ?? DEFAULT_TIMEOUT_MS)].filter(Boolean),
   );
@@ -191,8 +163,6 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
   let lastWaitMs = BACKOFF_MS;
   for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
     if (attempt > 0) {
-      // Signal-aware wait: AbortSignal.any + timers/promises aborts the
-      // backoff promptly on caller disconnect or timeout.
       await sleep(lastWaitMs, undefined, { signal: sig }).catch(() => {
         throw new Error("request aborted");
       });
@@ -215,11 +185,9 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
       continue;
     }
     if (res.status === 429 && attempt < RETRY_LIMIT) {
-      // Parse the 429 envelope before draining: quota codes (3036/4006) mean
-      // the daily free allocation is exhausted, so fail fast on the first
-      // attempt with no backoff. Any other 429 keeps the Retry-After/backoff
-      // path. The body is consumed in every branch (json, drain, cancel) to
-      // keep connection hygiene.
+      // Quota codes (3036/4006) fail fast with no backoff; any other 429
+      // keeps the Retry-After/backoff path. The body is consumed in every
+      // branch to keep connection hygiene.
       let parsed429 = null;
       try {
         parsed429 = await res.json();
@@ -244,8 +212,7 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
       parsed = null;
     }
     if (!res.ok) {
-      // Final-attempt 429: still honor the quota codes so a quota response on
-      // the last retry maps to the allocation-exhausted message too.
+      // Final-attempt 429: still honor quota codes.
       if (res.status === 429) {
         const quotaMessage = cfQuotaMessage(parsed, redact);
         if (quotaMessage !== null) throw quotaError(quotaMessage, res.status);
@@ -254,8 +221,6 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
       err.status = res.status;
       throw err;
     }
-    // Defensive unwrap of Cloudflare's REST envelope (result.{answers,
-    // model, usage}); unexpected shapes are errors, never crashes.
     const result = parsed && typeof parsed === "object" ? parsed.result : undefined;
     if (parsed?.success !== true || !isPlainObject(result) || !isPlainObject(result.answers)) {
       const err = new Error(
@@ -276,9 +241,7 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
 }
 
 // Dispatch path shared by the judge handler: wires the MCP request's abort
-// signal (ctx.mcpReq.signal in SDK v2) into clefJudge and maps any failure
-// into the fallback envelope. Any surfaced error string is scrubbed of the
-// token and account id values before reaching the caller.
+// signal into clefJudge and maps any failure into the fallback envelope.
 export async function dispatchClef(args, ctx) {
   try {
     const payload = await clefJudge({
