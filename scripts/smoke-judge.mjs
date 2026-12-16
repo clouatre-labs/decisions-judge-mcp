@@ -1087,6 +1087,45 @@ async function runSchemaTests() {
   }
   ok("questionsSchema missing-type hint and expected-map hint for array/null input");
 
+  // Edge cases: wrongly-typed fields and a bare spec in place of the map
+  // each get a named fix hint instead of a bare "Invalid input".
+  for (const [label, input, needle] of [
+    [
+      "instructions:42",
+      { q: { type: "noul", instructions: 42 } },
+      '"instructions" must be a string or JSON structure naming the question',
+    ],
+    [
+      'criteria:"low"',
+      { q: { type: "score", instructions: "rate", criteria: "low" } },
+      '"criteria" must be an object, an array of at least two level descriptions, or null',
+    ],
+    [
+      "bare spec",
+      { type: "noul", instructions: "flat question" },
+      'wrap the question as {name:',
+    ],
+  ]) {
+    const got = questionsSchema.safeParse(input);
+    if (got.success || !got.error.issues.some((i) => i.message.includes(needle))) {
+      fail(`questionsSchema ${label} hint: unexpected ${JSON.stringify(got.success ? null : got.error.issues)}`);
+    }
+  }
+  // Null instructions stays accepted (schema-optional) and unknown keys and
+  // the choice shorthand keep their existing hints.
+  const nullInstr = questionsSchema.safeParse({ q: { type: "noul", instructions: null } });
+  if (process.env.SMOKE_DEBUG) {
+    console.error("DEBUG nullInstr", nullInstr.success, JSON.stringify(nullInstr.success ? nullInstr : nullInstr.error.issues));
+  }
+  if (!nullInstr.success) {
+    fail(`questionsSchema rejected null instructions: ${JSON.stringify(nullInstr.error.issues)}`);
+  }
+  const unknown = questionsSchema.safeParse({ q: { type: "noul", instructions: "x", extra: 1 } });
+  if (unknown.success || !unknown.error.issues.some((i) => i.message.includes('unrecognized field "extra"'))) {
+    fail(`questionsSchema unknown-key hint: unexpected ${JSON.stringify(unknown.success ? null : unknown.error.issues)}`);
+  }
+  ok("questionsSchema typed-field and wrap-in-map hints");
+
   // Happy path: quiet preprocess rewrites and type inference.
   const rewrite = questionsSchema.parse({
     q: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
