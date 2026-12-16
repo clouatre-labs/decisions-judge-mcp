@@ -77,7 +77,7 @@ const outputSchema = z.object({
     .record(z.string(), z.unknown())
     .optional()
     .describe(
-      'Map of name to typed answer: noul -> {type: "noul", noul: number}; choice -> winning option name; score -> {type: "score", score, confidence, legend, probabilities}.',
+      'Map of name to typed answer: noul -> {type: "noul", noul: number}; choice -> {type: "choice", choice: "<winning option>", probabilities, confidence}; score -> {type: "score", score, confidence, legend, probabilities}.',
     ),
   model: z.string().optional().describe("Producing model id."),
   usage: z
