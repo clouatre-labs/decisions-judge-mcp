@@ -114,7 +114,7 @@ Requires Node >= 22 and Cloudflare credentials (see [Configuration](#configurati
 
 ```sh
 npx -y decisions-judge-mcp          # latest
-npx -y decisions-judge-mcp@2.0.5   # pinned, for supply-chain reproducibility
+npx -y decisions-judge-mcp@3.0.0   # pinned, for supply-chain reproducibility
 ```
 
 ## Configuration
