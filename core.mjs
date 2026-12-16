@@ -1,10 +1,8 @@
 // Provider-neutral helpers shared by the judge server: MCP envelope
-// construction, fallback envelopes, and pre-dispatch validation of question
-// specs and image inputs. No network, no provider imports.
+// construction, fallback envelopes, and image validation/loading.
+// No network, no provider imports.
 
 import { readFileSync, statSync } from "node:fs";
-
-import { HINTS, questionHintPrefix } from "./hints.mjs";
 
 export function isRateLimit(err) {
   return err?.status === 429;
@@ -23,10 +21,10 @@ export function fallbackEnvelope(error) {
   return { ...envelope({ fallback: true, error }), isError: true };
 }
 
-// Build a fallback envelope from a thrown value: quota-exhausted markers set
-// by providers on a quota-code 429 get the allocation-exhausted text (retrying
-// cannot help); other rate limits (status 429) get actionable retry-soon text;
-// other API errors append " (HTTP N)" when err.status is a number.
+// Quota-exhausted markers set by providers on a quota-code 429 get the
+// allocation-exhausted text (retrying cannot help); other rate limits
+// (status 429) get actionable retry-soon text; other API errors append
+// " (HTTP N)" when err.status is a number.
 export function fallbackFrom(err, defaultMessage) {
   if (err?.quotaExhausted) {
     return fallbackEnvelope("daily free allocation exhausted - resets 00:00 UTC");
@@ -37,71 +35,6 @@ export function fallbackFrom(err, defaultMessage) {
   let message = err && err.message ? err.message : defaultMessage;
   if (err && typeof err.status === "number") message = `${message} (HTTP ${err.status})`;
   return fallbackEnvelope(message);
-}
-
-// Criteria checks shared by all judge requests. Runs before any question
-// construction so malformed questions return the documented fallback error
-// (never an API request).
-export function validateQuestionSpec(spec, name) {
-  // Caller-visible hint prefix: names the offending question so a multi-question
-  // request can be fixed in one round-trip. Aggregates only -- never echoes
-  // spec content (instructions/criteria values) back to the caller.
-  const hint = name ? questionHintPrefix(name) : "";
-  const hasInstructions =
-    spec.instructions !== undefined &&
-    spec.instructions !== null &&
-    (typeof spec.instructions === "string"
-      ? spec.instructions.length > 0
-      : typeof spec.instructions === "object");
-  if (spec.type === "choice") {
-    if (!hasInstructions) {
-      throw new Error(`${hint}${HINTS.choiceRequiresInstructions}`);
-    }
-    if (!spec.criteria || Array.isArray(spec.criteria) || typeof spec.criteria !== "object") {
-      throw new Error(`${hint}${HINTS.choiceRequiresCriteriaMap}`);
-    }
-    if (Object.keys(spec.criteria).length < 2) {
-      throw new Error(`${hint}${HINTS.choiceCriteriaMinOptions}`);
-    }
-  } else if (spec.type === "score") {
-    if (!hasInstructions) {
-      throw new Error(`${hint}${HINTS.scoreRequiresInstructions}`);
-    }
-    if (!Array.isArray(spec.criteria) || spec.criteria.length < 2) {
-      throw new Error(`${hint}${HINTS.scoreRequiresCriteriaArray}`);
-    }
-  } else if (spec.type === "noul") {
-    if (!hasInstructions) {
-      throw new Error(`${hint}${HINTS.noulRequiresInstructions}`);
-    }
-    if (spec.criteria !== undefined && spec.criteria !== null) {
-      const c = spec.criteria;
-      const valid =
-        c &&
-        !Array.isArray(c) &&
-        typeof c === "object" &&
-        Object.keys(c).length === 2 &&
-        typeof c.true === "string" &&
-        typeof c.false === "string";
-      if (!valid) {
-        throw new Error(`${hint}${HINTS.noulCriteriaShape}`);
-      }
-    }
-  }
-}
-
-// Validates every question spec once, before provider dispatch, so the judge
-// returns the same fix-hint fallback. Returns the first error's message, or
-// null when all specs are well formed.
-export function validateQuestions(questions) {
-  for (const [name, spec] of Object.entries(questions ?? {})) {
-    try {
-      validateQuestionSpec(spec, name);
-    } catch (err) {
-      return err && err.message ? err.message : "question validation failed";
-    }
-  }
-  return null;
 }
 
 // Image asset limits per Cloudflare's Clef docs: PNG/JPEG/WebP, 4 MiB and
@@ -117,11 +50,9 @@ export const DEFAULT_IMAGE_LIMITS = {
 };
 
 // Cross-checks between the top-level images map and the questions that may
-// reference it. Runs in judgeHandler before any request so malformed
-// images/question combinations return the documented fallback error. Images
-// are accepted only for noul/choice questions: each image must be referenced
-// by at least one such question as <name> in instructions, and score
-// questions over images are rejected outright.
+// reference it: each image must be referenced by at least one noul/choice
+// question as <name> in instructions, and score questions over images are
+// rejected outright.
 export function validateImages(questions, images) {
   const imageNames = images && typeof images === "object" ? Object.keys(images) : [];
   if (imageNames.length === 0) return;
@@ -216,11 +147,7 @@ function webpDimensions(buf) {
 // Read each image file path, enforce the Cloudflare-documented limits (4 MiB
 // and 16 megapixels per image, plus the per-model total/count caps from
 // `limits`, defaulting to clef/clef-flash: 8 MiB total, max 4 images), and
-// return {name -> {mime, base64}} for the request. The count cap and the
-// total cap are checked from file stats before any file is read. Asset keys
-// are sanitized to [A-Za-z0-9_-] (anything else is rejected with a
-// caller-visible hint); every failure throws with a clear message so
-// judgeHandler lands it in the fallback envelope.
+// return {name -> {mime, base64}} for the request.
 export function loadImagesFromPaths(images, limits = DEFAULT_IMAGE_LIMITS) {
   const totalMiB = Math.round(limits.maxTotalDecodedBytes / (1024 * 1024));
   const imageNames = images && typeof images === "object" ? Object.keys(images) : [];
@@ -234,9 +161,9 @@ export function loadImagesFromPaths(images, limits = DEFAULT_IMAGE_LIMITS) {
       throw new Error(`images map entry "${name}" must be a local file path string`);
     }
   }
-  // Stat every file before reading any: the 8 MiB total cap fires first (so a
-  // large set is rejected without reading anything), then the count cap, then
-  // any stat failure recorded along the way.
+  // Stat every file before reading any: the total cap fires first (so a
+  // large set is rejected without reading anything), then the count cap,
+  // then any stat failure recorded along the way.
   let totalBytes = 0;
   let statError = null;
   for (const name of imageNames) {

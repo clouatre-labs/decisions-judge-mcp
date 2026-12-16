@@ -1,16 +1,11 @@
 #!/usr/bin/env node
-// MCP server exposing ONE tool: judge, over stdio.
-//
-// Transport: newline-delimited JSON-RPC over stdin/stdout, for local MCP
-// clients (Claude Code, codex, goose, pi).
-//
-// The judge tool sends application state (object, string, or array) plus typed
-// questions (noul / choice / score) to Cloudflare's Clef decision model in a
-// single request and returns the raw typed answers plus model/usage metadata.
-// Instructions and criteria values accept strings or arbitrary JSON structure.
-// Client disconnects abort the in-flight request. Question specs are validated
-// before any provider call, and {state, questions} payloads exceeding 256 KiB
-// are rejected, both via the shared checks in core.mjs.
+// MCP server exposing ONE tool: judge, over stdio (newline-delimited
+// JSON-RPC for local MCP clients). The judge tool sends application state
+// plus typed questions (noul / choice / score) to Cloudflare's Clef decision
+// model in a single request and returns the raw typed answers plus
+// model/usage metadata. Question specs are validated by the SDK inputSchema
+// parse (schema.mjs); {state, questions} payloads exceeding 256 KiB and
+// image rules are checked per call in judgeHandler.
 //
 // Auth: CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID.
 //
@@ -27,10 +22,9 @@ import {
   fallbackEnvelope,
   loadImagesFromPaths,
   validateImages,
-  validateQuestions,
 } from "./core.mjs";
 
-// Startup credential validation: misconfigured Cloudflare variables exit 1.
+// Misconfigured Cloudflare credentials exit 1.
 if (!process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_TOKEN.trim() === "") {
   console.error("CLOUDFLARE_API_TOKEN must be set to a non-empty value");
   process.exit(1);
@@ -99,8 +93,9 @@ const outputSchema = z.object({
 const { name, version } = createRequire(import.meta.url)("./package.json");
 
 // Deep copy of a JSON-like value keeping only own enumerable keys except
-// "__proto__" (prototype-pollution guard). Strings pass through; arrays and
-// plain objects are rebuilt recursively.
+// "__proto__" (prototype-pollution guard: rebuilt plain objects never
+// inherit attacker-set prototypes). Strings pass through; arrays and plain
+// objects are rebuilt recursively.
 function stripProtoKeys(value, depth = 0) {
   if (depth > MAX_DEPTH) throw new Error(`state nesting exceeds ${MAX_DEPTH} levels; flatten the state`);
   if (Array.isArray(value)) return value.map((v) => stripProtoKeys(v, depth + 1));
@@ -114,18 +109,18 @@ function stripProtoKeys(value, depth = 0) {
   return value;
 }
 
-// Maximum nesting depth accepted by stripProtoKeys. Enforced explicitly so a
-// pathological payload gets a clear fix hint like the payload cap.
+// Maximum nesting depth accepted by stripProtoKeys, enforced explicitly so
+// a pathological payload gets a clear fix hint.
 const MAX_DEPTH = 100;
 
 // Payload size cap: {state, questions} serialized must stay within 256 KiB.
 const MAX_PAYLOAD_BYTES = 262144;
 
-// Provider dispatch: sanitize inputs, enforce the payload cap, then hand off.
-// Every error lands in the fallback envelope.
+// Sanitize inputs, enforce the payload cap, then dispatch. Every error
+// lands in the fallback envelope.
 async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx) {
-  // Per-request diagnostics: one stderr JSON line per call, plus a best-effort
-  // MCP logging notification. Payload contents and credentials never logged.
+  // Diagnostics: one stderr JSON line per call, plus a best-effort MCP
+  // logging notification. Payload contents and credentials never logged.
   const startedAt = performance.now();
   const emitDiagnostics = (result) => {
     try {
@@ -142,23 +137,17 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
       try {
         ctx?.mcpReq?.log("info", diag);
       } catch {
-        // Logging must never affect the tool result.
+        // Logging and diagnostics must never affect the tool result.
       }
-    } catch {
-      // Diagnostics must never affect the tool result.
-    }
+    } catch {}
   };
-  // Sanitization runs inside the try below: a pathological payload (e.g. a
-  // state object nested deeper than the nesting limit in stripProtoKeys)
-  // lands in the fallback envelope like any other failure.
   let cleanState;
   let cleanQuestions;
   let cleanImages;
-  // Pre-dispatch validation, cheap checks first: question specs (including the
-  // merged noul instructions/criteria check), then the payload cap, then
+  // Cheap checks first: payload sanitization, then the payload cap, then
   // image cross-validation, then image loading (disk reads last). One try
   // block; the first thrown message takes the single fallback return path
-  // below. No check sets state as a side effect.
+  // below.
   let encodedImages = {};
   let validationError = null;
   try {
@@ -169,12 +158,8 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
     // JUDGE_MODEL, else clef); an unknown model is rejected here, before any
     // image check, with the same error text as the provider resolver.
     const imageLimits = imageLimitsFor(model);
-    // Specs are validated exactly once per call here, so every malformed spec
-    // returns the same fix-hint fallback and no request is sent.
-    const specError = validateQuestions(cleanQuestions);
-    if (specError !== null) throw new Error(specError);
-    // Serialize once and measure UTF-8 bytes (Buffer.byteLength), not UTF-16
-    // code units, so non-ASCII payloads cannot slip past the cap.
+    // UTF-8 bytes (Buffer.byteLength), not UTF-16 code units, so non-ASCII
+    // payloads cannot slip past the cap.
     const serialized = JSON.stringify({ state: cleanState, questions: cleanQuestions });
     if (Buffer.byteLength(serialized, "utf8") > MAX_PAYLOAD_BYTES) {
       throw new Error("payload exceeds 256 KiB limit");
@@ -198,6 +183,7 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
 }
 
 // Build the McpServer with the judge tool registered.
+
 function buildServer() {
   const server = new McpServer(
     { name, version },
@@ -225,7 +211,6 @@ function buildServer() {
   return server;
 }
 
-// serveStdio owns per-connection factory instantiation and MCP era
-// negotiation (protocolVersion), including the modern-only server/discover
-// handler; legacy-pinned clients keep working (default legacy mode: serve).
+// serveStdio owns per-connection factory instantiation and MCP protocol
+// version negotiation.
 await serveStdio(() => buildServer());

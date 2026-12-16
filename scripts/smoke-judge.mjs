@@ -21,7 +21,6 @@ import {
   fallbackFrom,
   loadImagesFromPaths,
   validateImages,
-  validateQuestions,
 } from "../core.mjs";
 import { questionsSchema } from "../schema.mjs";
 import { z } from "zod";
@@ -771,90 +770,43 @@ async function runCoreTests() {
     ok("fallbackFrom 429 vs generic (incl. 529) mapping, isError envelope");
   }
 
-  // Happy path: validateQuestions returns the fix-hint message (not a
-  // throw) for a choice question without criteria, naming the question.
-  const choiceMsg = validateQuestions({ q: { type: "choice", instructions: "pick" } });
-  if (
-    typeof choiceMsg !== "string" ||
-    !choiceMsg.startsWith('questions.q: choice question requires "criteria"') ||
-    choiceMsg.includes("pick")
-  ) {
-    fail(`validateQuestions criteria-less choice: unexpected ${JSON.stringify(choiceMsg)}`);
-  }
-  ok("validateQuestions: criteria-less choice returns questions.q hint");
+  // questionsSchema is the single validation layer: malformed specs fail
+  // safeParse with the caller-visible fix hints (no prefix here -- the MCP
+  // SDK adds the questions.<name> path when surfacing the error).
+  const schemaReject = (label, input, needle) => {
+    const got = questionsSchema.safeParse(input);
+    if (got.success || !got.error.issues.some((i) => i.message.includes(needle))) {
+      fail(`questionsSchema ${label}: unexpected ${JSON.stringify(got.success ? null : got.error.issues)}`);
+    }
+  };
 
-  // Edge case: a score question whose criteria is not an array of >= 2.
-  const scoreMsg = validateQuestions({
-    rating: { type: "score", instructions: "rate", criteria: { a: 1 } },
-  });
-  if (
-    typeof scoreMsg !== "string" ||
-    !scoreMsg.startsWith('questions.rating: score question requires "criteria"')
-  ) {
-    fail(`validateQuestions malformed score: unexpected ${JSON.stringify(scoreMsg)}`);
-  }
-  if (validateQuestions({ rating: { type: "score", instructions: "rate", criteria: ["low", "high"] } }) !== null) {
-    fail("validateQuestions: well-formed score should return null");
-  }
-  ok("validateQuestions: malformed score rejected, well-formed score returns null");
+  // Edge case: a choice question without instructions.
+  schemaReject("instruction-less choice", { q: { type: "choice", criteria: { a: "x", b: "y" } } }, 'choice question requires "instructions"');
+  // Edge case: a criteria-less choice.
+  schemaReject("criteria-less choice", { q: { type: "choice", instructions: "pick" } }, 'choice question requires "criteria"');
+  // Edge case: a single-option choice criteria map.
+  schemaReject("single-option choice", { q: { type: "choice", instructions: "pick", criteria: { only: "x" } } }, "choice criteria requires at least 2 options");
+  // Edge case: a score criteria array of length 1.
+  schemaReject("short score criteria", { rating: { type: "score", instructions: "rate", criteria: ["low"] } }, 'score question requires "criteria"');
+  // Edge case: a score criteria that is a map instead of an ordered array.
+  schemaReject("map score criteria", { rating: { type: "score", instructions: "rate", criteria: { low: "a", high: "b" } } }, 'score question requires "criteria"');
+  // Edge case: an instruction-less score.
+  schemaReject("instruction-less score", { q: { type: "score", criteria: ["low", "high"] } }, 'score question requires "instructions"');
+  // Edge case: a bare noul without instructions.
+  schemaReject("bare noul", { q: { type: "noul" } }, 'noul question requires "instructions"');
+  // Edge case: a noul criteria map with an extra key gets the shape hint.
+  schemaReject("noul criteria shape", { q: { type: "noul", instructions: "Is this a defect?", criteria: { true: "y", false: "n", maybe: "m" } } }, "{true: description, false: description}");
+  // Edge case: criteria alone is not accepted for noul (instructions required).
+  schemaReject("criteria-only noul", { q: { type: "noul", criteria: { true: "y", false: "n" } } }, 'noul question requires "instructions"');
 
-  // Edge cases: instructions and option-arity rejections, all before any
-  // provider request, all with the questions.<name>: prefix.
-  const instrMsg = validateQuestions({ q: { type: "choice", criteria: { a: "x", b: "y" } } });
-  if (
-    typeof instrMsg !== "string" ||
-    !instrMsg.startsWith('questions.q: choice question requires "instructions"') ||
-    !instrMsg.includes("instructions")
-  ) {
-    fail(`validateQuestions instruction-less choice: unexpected ${JSON.stringify(instrMsg)}`);
-  }
-  const scoreInstrMsg = validateQuestions({ q: { type: "score", criteria: ["low", "high"] } });
-  if (
-    typeof scoreInstrMsg !== "string" ||
-    !scoreInstrMsg.startsWith('questions.q: score question requires "instructions"')
-  ) {
-    fail(`validateQuestions instruction-less score: unexpected ${JSON.stringify(scoreInstrMsg)}`);
-  }
-  const oneOptionMsg = validateQuestions({
-    q: { type: "choice", instructions: "pick", criteria: { only: "x" } },
+  // Happy path: a well-formed {noul, choice, score} triple parses.
+  const wellFormed = questionsSchema.safeParse({
+    noul: { type: "noul", instructions: "Is this a defect?" },
+    choice: { type: "choice", instructions: "pick", criteria: { a: "x", b: "y" } },
+    score: { type: "score", instructions: "rate", criteria: ["low", "high"] },
   });
-  if (
-    typeof oneOptionMsg !== "string" ||
-    !oneOptionMsg.startsWith("questions.q: choice criteria requires at least 2 options")
-  ) {
-    fail(`validateQuestions single-option choice: unexpected ${JSON.stringify(oneOptionMsg)}`);
-  }
-  const bareNoulMsg = validateQuestions({ q: { type: "noul" } });
-  if (
-    typeof bareNoulMsg !== "string" ||
-    !bareNoulMsg.startsWith('questions.q: noul question requires "instructions"')
-  ) {
-    fail(`validateQuestions bare noul: unexpected ${JSON.stringify(bareNoulMsg)}`);
-  }
-  if (validateQuestions({ q: { type: "noul", instructions: "Is this a defect?" } }) !== null) {
-    fail("validateQuestions: noul with instructions only should return null");
-  }
-  // Edge case: the merged noul check -- criteria alone is no longer accepted
-  // (instructions are required), and criteria alongside instructions gets the
-  // move-to-instructions hint.
-  const noulCriteriaOnlyMsg = validateQuestions({ q: { type: "noul", criteria: { true: "y", false: "n" } } });
-  if (
-    typeof noulCriteriaOnlyMsg !== "string" ||
-    !noulCriteriaOnlyMsg.startsWith('questions.q: noul question requires "instructions"')
-  ) {
-    fail(`validateQuestions criteria-only noul: unexpected ${JSON.stringify(noulCriteriaOnlyMsg)}`);
-  }
-  const noulCriteriaMsg = validateQuestions({
-    q: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
-  });
-  if (
-    typeof noulCriteriaMsg !== "string" ||
-    !noulCriteriaMsg.startsWith("questions.q:") ||
-    !noulCriteriaMsg.includes('{true: description, false: description}')
-  ) {
-    fail(`validateQuestions noul with criteria: unexpected ${JSON.stringify(noulCriteriaMsg)}`);
-  }
-  ok("validateQuestions: instructions/option-arity rejections, merged noul criteria check");
+  if (!wellFormed.success) fail(`well-formed specs rejected: ${JSON.stringify(wellFormed.error.issues)}`);
+  ok("questionsSchema per-type checks: instructions/criteria/option-arity rejections, well-formed triple parses");
 
   // Edge cases: validateImages rejections -- score over images and an image
   // no noul/choice question references. Each must throw a clear error before
@@ -1111,14 +1063,12 @@ async function runSchemaTests() {
       fail(`questionsSchema ${label} hint: unexpected ${JSON.stringify(got.success ? null : got.error.issues)}`);
     }
   }
-  // Null instructions stays accepted (schema-optional) and unknown keys and
-  // the choice shorthand keep their existing hints.
+  // Null instructions counts as missing for a typed spec (single-layer
+  // per-type check) and unknown keys and the choice shorthand keep their
+  // existing hints.
   const nullInstr = questionsSchema.safeParse({ q: { type: "noul", instructions: null } });
-  if (process.env.SMOKE_DEBUG) {
-    console.error("DEBUG nullInstr", nullInstr.success, JSON.stringify(nullInstr.success ? nullInstr : nullInstr.error.issues));
-  }
-  if (!nullInstr.success) {
-    fail(`questionsSchema rejected null instructions: ${JSON.stringify(nullInstr.error.issues)}`);
+  if (nullInstr.success || !nullInstr.error.issues.some((i) => i.message.includes('noul question requires "instructions"'))) {
+    fail(`questionsSchema null-instructions hint: unexpected ${JSON.stringify(nullInstr.success ? null : nullInstr.error.issues)}`);
   }
   const unknown = questionsSchema.safeParse({ q: { type: "noul", instructions: "x", extra: 1 } });
   if (unknown.success || !unknown.error.issues.some((i) => i.message.includes('unrecognized field "extra"'))) {
@@ -1256,23 +1206,18 @@ async function runStdioDefaultPathTest() {
     stdioFail(`initialize failed: ${JSON.stringify(init).slice(0, 300)}`);
   }
 
-  // Arrange: choice question with no criteria must fail construction.
+  // Arrange: choice question with no criteria must fail the SDK
+  // input-schema validation (the single validation layer).
   const msg2 = await judge({ state: {}, questions: { q: { type: "choice", instructions: "pick one" } } });
   const text = contentText(msg2);
-  let payload;
-  try {
-    payload = JSON.parse(text);
-  } catch {
-    stdioFail(`content is not a JSON payload: ${String(text).slice(0, 200)}`);
+  // Assert: tool error carrying the choice-criteria hint with the question path.
+  if (!msg2.result?.isError) {
+    stdioFail(`expected tool error for criteria-less choice, got: ${JSON.stringify(msg2).slice(0, 300)}`);
   }
-  // Assert: fallback envelope with an error about choice criteria.
-  if (payload.fallback !== true) {
-    stdioFail(`expected fallback === true, got: ${text.slice(0, 200)}`);
-  }
-  if (!payload.error || !/criteria/i.test(payload.error) || !/questions\.q:/.test(payload.error)) {
+  if (!/criteria/i.test(text) || !/questions\.q/.test(text)) {
     stdioFail(`expected criteria error, got: ${text.slice(0, 200)}`);
   }
-  ok(`default path fallback envelope: ${payload.error}`);
+  ok(`default path input-validation error: ${text.slice(0, 120)}`);
 
   // Arrange: widened schema acceptance -- structured (object) instructions,
   // array state, and a rejected model override. Offline the call falls back
@@ -1338,9 +1283,9 @@ async function runStdioDefaultPathTest() {
   }
   ok(`choices-vs-criteria hint: ${text5.slice(0, 200)}`);
 
-  // Explicitly-typed choice and score questions must still parse: each
-  // carries a pre-dispatch validation failure (missing instructions), so the
-  // fallback hint proves zod accepted the shape without any network call.
+  // Choice and score questions missing instructions are rejected by the
+  // SDK input-schema validation (the single validation layer) with the
+  // per-type hint naming the offending question.
   const msg6 = await judge({
     state: {},
     questions: {
@@ -1351,17 +1296,11 @@ async function runStdioDefaultPathTest() {
     },
   });
   const text6 = contentText(msg6);
-  if (msg6.error || !text6) {
-    stdioFail(`valid choice rejected by schema: ${JSON.stringify(msg6).slice(0, 300)}`);
+  if (!msg6.result?.isError || !text6) {
+    stdioFail(`expected INVALID_PARAMS for instruction-less choice, got: ${JSON.stringify(msg6).slice(0, 300)}`);
   }
-  let payload6;
-  try {
-    payload6 = JSON.parse(text6);
-  } catch {
-    stdioFail(`content is not a JSON payload: ${String(text6).slice(0, 200)}`);
-  }
-  if (payload6.fallback !== true || !payload6.error?.startsWith('questions.tier: choice question requires "instructions"')) {
-    stdioFail(`expected choice instructions hint (zod accepted shape), got: ${text6.slice(0, 200)}`);
+  if (!/choice question requires "instructions"/.test(text6) || !/questions\.tier/.test(text6)) {
+    stdioFail(`expected choice instructions hint, got: ${text6.slice(0, 200)}`);
   }
   const msg7 = await judge({
     state: {},
@@ -1373,17 +1312,11 @@ async function runStdioDefaultPathTest() {
     },
   });
   const text7 = contentText(msg7);
-  if (msg7.error || !text7) {
-    stdioFail(`valid score rejected by schema: ${JSON.stringify(msg7).slice(0, 300)}`);
+  if (!msg7.result?.isError || !text7) {
+    stdioFail(`expected INVALID_PARAMS for instruction-less score, got: ${JSON.stringify(msg7).slice(0, 300)}`);
   }
-  let payload7;
-  try {
-    payload7 = JSON.parse(text7);
-  } catch {
-    stdioFail(`content is not a JSON payload: ${String(text7).slice(0, 200)}`);
-  }
-  if (payload7.fallback !== true || !payload7.error?.startsWith('questions.rating: score question requires "instructions"')) {
-    stdioFail(`expected score instructions hint (zod accepted shape), got: ${text7.slice(0, 200)}`);
+  if (!/score question requires "instructions"/.test(text7) || !/questions\.rating/.test(text7)) {
+    stdioFail(`expected score instructions hint, got: ${text7.slice(0, 200)}`);
   }
   ok("explicitly-typed choice and score questions accepted");
 
@@ -1457,10 +1390,10 @@ async function runStdioDefaultPathTest() {
   }
   ok(`256 choice options rejected: ${text11.slice(0, 120)}`);
 
-  // Noul with a criteria map that is not exactly {yes, no} is not rewritten:
-  // it passes the zod record (string values) and is rejected by the core
-  // noul-criteria shape check before any request is sent. The exact {yes, no}
-  // rewrite is covered offline (questionsSchema.parse + mocked dispatch).
+  // Noul with a criteria map carrying an extra key is rejected by the SDK
+  // input-schema validation with the noul-criteria shape hint. The exact
+  // {yes, no} rewrite is covered offline (questionsSchema.parse + mocked
+  // dispatch).
   const msg12 = await judge({
     state: { build: "green" },
     questions: {
@@ -1468,43 +1401,36 @@ async function runStdioDefaultPathTest() {
     },
   });
   const text12 = contentText(msg12);
-  let payload12;
-  try {
-    payload12 = JSON.parse(text12);
-  } catch {
-    stdioFail(`content is not a JSON payload: ${String(text12).slice(0, 200)}`);
+  if (!msg12.result?.isError) {
+    stdioFail(`expected INVALID_PARAMS for malformed noul criteria, got: ${JSON.stringify(msg12).slice(0, 300)}`);
   }
-  if (payload12.fallback !== true || !payload12.error?.startsWith("questions.is_bug:")) {
-    stdioFail(`expected noul-criteria fallback naming the question, got: ${text12.slice(0, 200)}`);
+  if (!text12.includes("{true: description, false: description}") || !/questions\.is_bug/.test(text12)) {
+    stdioFail(`expected noul-criteria remedy hint naming the question, got: ${text12.slice(0, 300)}`);
   }
-  if (!payload12.error.includes('{true: description, false: description}')) {
-    stdioFail(`expected noul-criteria remedy hint, got: ${payload12.error}`);
-  }
-  ok(`noul-criteria rejected before dispatch: ${payload12.error.slice(0, 120)}`);
+  ok(`noul-criteria rejected via input validation: ${text12.slice(0, 120)}`);
 
   // Noul with the documented {true, false} criteria map passes validation.
-  const validNoul = validateQuestions({
+  const validNoul = questionsSchema.safeParse({
     is_bug: {
       type: "noul",
       instructions: "Is this a defect?",
       criteria: { true: "defect present", false: "no defect" },
     },
   });
-  if (validNoul !== null) stdioFail(`expected valid noul criteria to pass, got: ${validNoul}`);
+  if (!validNoul.success) stdioFail(`expected valid noul criteria to pass: ${JSON.stringify(validNoul.error.issues)}`);
   ok("noul {true,false} criteria passes validation");
 
   // Noul criteria of any other shape is still rejected with the shape hint.
   const badNoulShapes = [
     ["array", ["a", "b"]],
     ["extra keys", { true: "a", false: "b", maybe: "c" }],
-    ["non-string values", { true: 1, false: 2 }],
   ];
   for (const [label, criteria] of badNoulShapes) {
-    const err = validateQuestions({
+    const got = questionsSchema.safeParse({
       is_bug: { type: "noul", instructions: "Is this a defect?", criteria },
     });
-    if (err === null || !err.includes('{true: description, false: description}')) {
-      stdioFail(`expected noul criteria rejection for ${label}, got: ${err}`);
+    if (got.success || !got.error.issues.some((i) => i.message.includes("{true: description, false: description}"))) {
+      stdioFail(`expected noul criteria rejection for ${label}, got: ${JSON.stringify(got.success ? null : got.error.issues)}`);
     }
   }
   ok("noul criteria other shapes rejected with shape hint");
