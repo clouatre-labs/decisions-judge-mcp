@@ -3,7 +3,7 @@
 Where decisions-judge-mcp has been and where it is going. Shipped work is
 grounded in the release history; upcoming direction reflects open issues.
 
-## Released (v1.0.0 – v2.0.0)
+## Released (v1.0.0 – v2.0.5)
 
 - **v1.0.x – v1.1.x** — Core `judge` tool over stdio: one request answers
   typed questions (`noul` yes/no probability, `choice`, `score`) about JSON
@@ -48,6 +48,22 @@ grounded in the release history; upcoming direction reflects open issues.
   current Clef docs (PNG/JPEG/WebP, 4 MiB and 16 MP per image, 8 MiB total,
   13 MiB request body) with images sent as documented data URLs (#210); noul
   questions now require `instructions`, with the schema wording matched (#211).
+
+## In flight (v3.0.0, unreleased)
+
+Breaking changes already on `main`, shipping with the next major:
+
+- **MCP prompts removed** — the three prompt templates (`verify-claim`,
+  `classify`, `route`) deleted; zero recorded uses across 2,658 logged calls
+  (#257).
+- **Flat questions schema** — one flat zod schema replaces nested specs
+  (#251).
+- **Noul criteria** — `noul` questions accept `{true, false}` descriptions of
+  what yes and no mean (#254).
+- **Hints single-sourced** — caller-visible hint strings moved to `hints.mjs`,
+  one literal per message (#259).
+- **Provider body cap removed** — the local 13 MiB request-body cap is gone;
+  Cloudflare does not enforce it live (#255).
 
 ## Upcoming
 

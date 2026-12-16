@@ -114,7 +114,7 @@ Requires Node >= 22 and Cloudflare credentials (see [Configuration](#configurati
 
 ```sh
 npx -y decisions-judge-mcp          # latest
-npx -y decisions-judge-mcp@1.3.0    # pinned, for supply-chain reproducibility
+npx -y decisions-judge-mcp@2.0.5   # pinned, for supply-chain reproducibility
 ```
 
 ## Configuration
@@ -230,7 +230,7 @@ The judge runs on Cloudflare's Clef decision model through Workers AI (default `
 npm ci
 npm test                      # node --check server.mjs, then scripts/smoke.mjs, smoke-judge.mjs, smoke-server.mjs
 node server.mjs                # stdio server; needs CLOUDFLARE_API_TOKEN/CLOUDFLARE_ACCOUNT_ID to answer
-npm run test:coverage          # c8 line-coverage gate, >= 80%
+npm run test:coverage          # c8 line-coverage gate, >= 90%
 ```
 
 Flagship consumer: [`clouatre-labs/agentic-coder-skill`](https://github.com/clouatre-labs/agentic-coder-skill), which uses `judge` for subagent orchestration and context-window decisions inside an agent harness.
