@@ -263,6 +263,73 @@ async function runOfflineClefTests() {
       }
       ok("clef 429 retry then success");
     }
+
+    // Happy path: a 429 envelope carrying Cloudflare quota code 3036 fails
+    // fast with the allocation-exhausted message and exactly one HTTP
+    // attempt, mapped through fallbackFrom by dispatchClef.
+    {
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        return fakeResponse({
+          status: 429,
+          body: { success: false, errors: [{ code: 3036, message: "daily free allocation exhausted" }] },
+        });
+      };
+      const out = await dispatchClef({ ...judgeArgs }, {});
+      if (
+        calls !== 1 ||
+        out?.structuredContent?.error !== "daily free allocation exhausted - resets 00:00 UTC"
+      ) {
+        fail(
+          `clef 429 quota 3036: expected fast-fail allocation message after 1 call, got calls=${calls} ${JSON.stringify(out?.structuredContent)}`,
+        );
+      }
+      ok("clef 429 quota code 3036 fails fast with allocation message (1 attempt)");
+    }
+
+    // Edge case: a 429 with non-quota code 3040 keeps the retry path and can
+    // still succeed; a 429 whose envelope is malformed (unparsable) does not
+    // throw during parsing and follows the same retry path.
+    {
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        if (calls === 1) {
+          return fakeResponse({ status: 429, body: { success: false, errors: [{ code: 3040, message: "capacity" }] } });
+        }
+        return fakeResponse({ body: CLEF_BODY });
+      };
+      const out = await clefJudge({ ...judgeArgs });
+      if (out.fallback !== false || calls !== 2) {
+        fail(`clef 429 code 3040: expected success after retry, got fallback=${out.fallback} calls=${calls}`);
+      }
+      ok("clef 429 non-quota code 3040 still retries and succeeds");
+    }
+    {
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        if (calls === 1) {
+          return {
+            ok: false,
+            status: 429,
+            json: async () => {
+              throw new SyntaxError("unexpected end of JSON");
+            },
+            arrayBuffer: async () => new ArrayBuffer(0),
+            body: null,
+            headers: { get: () => null },
+          };
+        }
+        return fakeResponse({ body: CLEF_BODY });
+      };
+      const out = await clefJudge({ ...judgeArgs });
+      if (out.fallback !== false || calls !== 2) {
+        fail(`clef 429 malformed envelope: expected success after retry, got fallback=${out.fallback} calls=${calls}`);
+      }
+      ok("clef 429 malformed envelope body does not throw, still retries");
+    }
     {
       let calls = 0;
       globalThis.fetch = async () => {

@@ -21,10 +21,14 @@ export function fallbackEnvelope(error) {
   return { ...envelope({ fallback: true, error }), isError: true };
 }
 
-// Build a fallback envelope from a thrown value: prefer err.message, else the
-// default message; rate limits (status 429) get actionable retry-soon text;
+// Build a fallback envelope from a thrown value: quota-exhausted markers set
+// by providers on a quota-code 429 get the allocation-exhausted text (retrying
+// cannot help); other rate limits (status 429) get actionable retry-soon text;
 // other API errors append " (HTTP N)" when err.status is a number.
 export function fallbackFrom(err, defaultMessage) {
+  if (err?.quotaExhausted) {
+    return fallbackEnvelope("daily free allocation exhausted - resets 00:00 UTC");
+  }
   if (isRateLimit(err)) {
     return fallbackEnvelope(`rate limited - retry shortly (HTTP ${err.status})`);
   }
