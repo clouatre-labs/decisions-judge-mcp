@@ -22,7 +22,6 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import { dispatchClef, imageLimitsFor } from "./providers/clef.mjs";
-import { REGISTERED_PROMPTS } from "./prompts.mjs";
 import { questionsSchema } from "./schema.mjs";
 import {
   fallbackEnvelope,
@@ -208,15 +207,6 @@ function buildServer() {
     },
     judgeHandler,
   );
-  // Static, version-stamped decision-pattern prompts; resolution never
-  // executes code beyond the pure text builders in prompts.mjs.
-  for (const def of REGISTERED_PROMPTS) {
-    server.registerPrompt(
-      def.name,
-      { title: def.title, description: def.description, argsSchema: def.argsSchema },
-      (args) => def.build(args),
-    );
-  }
   return server;
 }
 
