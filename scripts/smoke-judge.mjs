@@ -1443,9 +1443,15 @@ async function runStdioDefaultPathTest() {
   // Edge case: a state object nested deep enough to overflow the call stack
   // during sanitization must land in the fallback envelope, not crash the
   // server process (the recursion now runs inside the handler's try block).
+  // Depth is tuned to the Node 22/26 CI matrix stack limits: 5000 is the
+  // smallest depth that overflows stripProtoKeys on BOTH runtimes while the
+  // client-side JSON.stringify/JSON.parse of the request still survive
+  // (probed empirically: Node 22 overflows JSON.stringify at ~8000, Node 26
+  // only much deeper; stripProtoKeys overflows at >=5000 on both). 20000
+  // would kill the client's stringify on Node 22 before the request is sent.
   const deepState = {};
   let deepCursor = deepState;
-  for (let i = 0; i < 20000; i++) {
+  for (let i = 0; i < 5000; i++) {
     deepCursor.a = {};
     deepCursor = deepCursor.a;
   }
