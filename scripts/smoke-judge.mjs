@@ -149,6 +149,36 @@ async function runOfflineClefTests() {
       if ("images" in lastBody) fail(`clef happy path: unexpected images key ${JSON.stringify(lastBody)}`);
       ok("clef happy path (no images key in body)");
 
+      // Null criteria is schema-accepted as "no criteria"; the body sent to
+      // Clef must drop the key entirely (Clef 422s on null criteria).
+      {
+        let nullCriteriaBody = null;
+        globalThis.fetch = async (_url, init) => {
+          nullCriteriaBody = JSON.parse(init?.body ?? "{}");
+          return fakeResponse({ body: CLEF_BODY });
+        };
+        const parsedNull = questionsSchema.parse({
+          q: { type: "noul", instructions: "Is this a defect?", criteria: null },
+        });
+        await clefJudge({ ...judgeArgs, questions: parsedNull });
+        const sentQ = nullCriteriaBody?.questions?.q;
+        if (!sentQ || "criteria" in sentQ) {
+          fail(`null criteria leaked to Clef body: ${JSON.stringify(nullCriteriaBody)}`);
+        }
+        if (sentQ.type !== "noul" || sentQ.instructions !== "Is this a defect?") {
+          fail(`null criteria drop lost spec fields: ${JSON.stringify(sentQ)}`);
+        }
+        // Null criteria carries no inferable shape: with the type missing the
+        // spec now fails at the required type with the named fix hint.
+        const inferred = questionsSchema.safeParse({
+          q: { instructions: "Is this a defect?", criteria: null },
+        });
+        if (inferred.success || !inferred.error.issues[0].message.includes('missing "type"')) {
+          fail(`null criteria + missing type: unexpected ${JSON.stringify(inferred.success ? inferred : inferred.error.issues)}`);
+        }
+        ok("null criteria dropped before dispatch (no criteria key in body)");
+      }
+
       // Only the Clef family is accepted; every accepted input resolves to a
       // route plus the required body selector.
       if (DEFAULT_MODEL !== "@cf/cloudflare/clef") {

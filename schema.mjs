@@ -83,6 +83,12 @@ const specError = {
 // values pass through untouched so the base parse reports the failure.
 const normalizeSpec = (spec) => {
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) return spec;
+  // Clef rejects a null criteria outright (HTTP 422); null is schema-accepted
+  // only as "no criteria", so the key is dropped before any dispatch.
+  if (spec.criteria === null) {
+    const { criteria: _dropped, ...rest } = spec;
+    spec = rest;
+  }
   const { type, criteria } = spec;
   const isStringMap = (value) =>
     !!value &&
