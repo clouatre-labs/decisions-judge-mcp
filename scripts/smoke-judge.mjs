@@ -524,24 +524,19 @@ async function runOfflineClefTests() {
       ok(`clef 429 honors Retry-After (waited ~${elapsed}ms)`);
     }
 
-    // Edge case: a serialized request body above 13 MiB is rejected locally
-    // before any fetch.
+    // Happy path: a serialized request body well above the old 13 MiB local
+    // cap is passed through to the provider (no local size limit).
     {
       let calls = 0;
       globalThis.fetch = async () => {
         calls++;
         return fakeResponse({ body: CLEF_BODY });
       };
-      let caught;
-      try {
-        await clefJudge({ ...judgeArgs, state: { blob: "x".repeat(14 * 1024 * 1024) } });
-      } catch (err) {
-        caught = err;
+      const out = await clefJudge({ ...judgeArgs, state: { blob: "x".repeat(14 * 1024 * 1024) } });
+      if (out.fallback !== false || calls !== 1) {
+        fail(`clef large body: expected pass-through with 1 call, got fallback=${out.fallback} calls=${calls}`);
       }
-      if (!caught || !/13 MiB/.test(caught.message) || calls !== 0) {
-        fail(`clef body cap: expected pre-fetch throw naming 13 MiB, got ${String(caught)} calls=${calls}`);
-      }
-      ok(`clef 13 MiB body cap (${caught.message.slice(0, 60)}...)`);
+      ok("clef large request body passes through (no local cap)");
     }
 
     // Images are forwarded to Clef as data-URL strings in map key order,

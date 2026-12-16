@@ -13,8 +13,11 @@
 // (401/403) and other 4xx fail fast. Retry-After on 429 is honored (seconds
 // or HTTP-date, clamped) with linear backoff as the fallback. Abort-aware via
 // AbortSignal.any composing the caller's signal and the timeout_ms cap
-// (default 60000ms). The serialized request body is capped at 13 MiB before
-// any fetch (Cloudflare's documented request limit).
+// (default 60000ms). The serialized request body is passed through without a
+// size cap: Cloudflare does not enforce the documented 13 MiB limit live
+// (verified 2026-12: a 21.8 MB body was accepted), and clef-2's documented
+// 16 MiB decoded-image total could not be sent under the local cap. Image
+// limits remain enforced per-image and per-model (loadImagesFromPaths).
 //
 // Any surfaced error string is scrubbed of the token and account id values
 // before reaching the caller.
@@ -27,8 +30,6 @@ const RETRY_LIMIT = 2;
 const BACKOFF_MS = 500;
 const RETRY_AFTER_MAX_MS = 10_000;
 export const DEFAULT_TIMEOUT_MS = 60_000;
-const MAX_BODY_BYTES = 13_631_488; // 13 MiB
-
 export const DEFAULT_MODEL = "@cf/cloudflare/clef";
 
 // Resolve a model override to the URL route and the required body selector
@@ -186,11 +187,6 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
     questions,
     ...(clefImages.length > 0 ? { images: clefImages } : {}),
   });
-  if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) {
-    throw new Error(
-      `request body exceeds the 13 MiB cloudflare limit (${Buffer.byteLength(body, "utf8")} bytes); shrink state or images`,
-    );
-  }
   let lastErr = null;
   let lastWaitMs = BACKOFF_MS;
   for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
