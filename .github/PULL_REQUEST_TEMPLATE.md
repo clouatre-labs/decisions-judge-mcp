@@ -4,10 +4,14 @@
 
 ## Related Issues
 
-<!-- Link to issues this PR closes or depends on. Use "Closes #N" or "Depends on #N" format. -->
+<!-- Put each closing keyword on its own line outside any list
+     (GitHub ignores list-item closing keywords on squash merges):
 
-- Closes #
-- Depends on #
+     Closes #N
+     Depends on #N
+-->
+
+Closes #
 
 ## Type of change
 
