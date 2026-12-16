@@ -73,7 +73,17 @@ export function validateQuestionSpec(spec, name) {
       throw new Error(`${hint}noul question requires "instructions"; add instructions text naming the question`);
     }
     if (spec.criteria !== undefined && spec.criteria !== null) {
-      throw new Error(`${hint}noul question carries "criteria", which the clef provider rejects (HTTP 422); move the criteria text into "instructions"`);
+      const c = spec.criteria;
+      const valid =
+        c &&
+        !Array.isArray(c) &&
+        typeof c === "object" &&
+        Object.keys(c).length === 2 &&
+        typeof c.true === "string" &&
+        typeof c.false === "string";
+      if (!valid) {
+        throw new Error(`${hint}noul criteria must be an object of {true: description, false: description} (what yes and no mean); other shapes get HTTP 422 from the clef provider`);
+      }
     }
   }
 }

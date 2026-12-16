@@ -89,7 +89,7 @@ try {
   if (!parsed.error.startsWith("questions.is_bug:")) {
     fail(`fallback hint does not name the offending question: ${parsed.error.slice(0, 160)}`);
   }
-  if (!parsed.error.includes('move the criteria text into "instructions"')) {
+  if (!parsed.error.includes('{true: description, false: description}')) {
     fail(`fallback hint does not state the remedy: ${parsed.error.slice(0, 160)}`);
   }
 

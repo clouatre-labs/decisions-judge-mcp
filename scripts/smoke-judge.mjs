@@ -796,7 +796,7 @@ async function runCoreTests() {
   if (
     typeof noulCriteriaMsg !== "string" ||
     !noulCriteriaMsg.startsWith("questions.q:") ||
-    !noulCriteriaMsg.includes('move the criteria text into "instructions"')
+    !noulCriteriaMsg.includes('{true: description, false: description}')
   ) {
     fail(`validateQuestions noul with criteria: unexpected ${JSON.stringify(noulCriteriaMsg)}`);
   }
@@ -1305,10 +1305,37 @@ async function runStdioDefaultPathTest() {
   if (payload12.fallback !== true || !payload12.error?.startsWith("questions.is_bug:")) {
     stdioFail(`expected noul-criteria fallback naming the question, got: ${text12.slice(0, 200)}`);
   }
-  if (!payload12.error.includes('move the criteria text into "instructions"')) {
+  if (!payload12.error.includes('{true: description, false: description}')) {
     stdioFail(`expected noul-criteria remedy hint, got: ${payload12.error}`);
   }
   ok(`noul-criteria rejected before dispatch: ${payload12.error.slice(0, 120)}`);
+
+  // Noul with the documented {true, false} criteria map passes validation.
+  const validNoul = validateQuestions({
+    is_bug: {
+      type: "noul",
+      instructions: "Is this a defect?",
+      criteria: { true: "defect present", false: "no defect" },
+    },
+  });
+  if (validNoul !== null) stdioFail(`expected valid noul criteria to pass, got: ${validNoul}`);
+  ok("noul {true,false} criteria passes validation");
+
+  // Noul criteria of any other shape is still rejected with the shape hint.
+  const badNoulShapes = [
+    ["array", ["a", "b"]],
+    ["extra keys", { true: "a", false: "b", maybe: "c" }],
+    ["non-string values", { true: 1, false: 2 }],
+  ];
+  for (const [label, criteria] of badNoulShapes) {
+    const err = validateQuestions({
+      is_bug: { type: "noul", instructions: "Is this a defect?", criteria },
+    });
+    if (err === null || !err.includes('{true: description, false: description}')) {
+      stdioFail(`expected noul criteria rejection for ${label}, got: ${err}`);
+    }
+  }
+  ok("noul criteria other shapes rejected with shape hint");
 
   // Assert: graceful shutdown; the script continues only after a clean exit.
   const exitCode = await client.close();
