@@ -18,16 +18,14 @@ export const entryType = z.union([
 // refinement-stage fix hints working (a base-parse failure inside the union
 // would collapse every hint into a bare "Invalid input" wrapper).
 const specFields = {
-  // Schema-optional so a missing type reaches the refinement-stage fix hint
-  // (a base-parse failure would collapse the union's error into a bare
-  // wrapper message); the custom field error keeps the caller-visible fix
-  // hint for non-string values instead of a bare zod "invalid_type" error.
+  // Required. The custom field error keeps the caller-visible fix hint when
+  // the key is missing (iss.input === undefined) or not one of the three
+  // known types, instead of a bare zod "invalid_type" error.
   type: z
     .enum(["noul", "choice", "score"], {
       error: (iss) =>
         iss.input === undefined ? SCHEMA_HINTS.missingType : undefined,
     })
-    .optional()
     .describe(
       "noul = yes/no probability; choice = pick an option; score = ordered rating.",
     ),
@@ -38,7 +36,7 @@ const specFields = {
     .describe(
       "Narrow, self-contained, predicate-positive question text; one trait per question. Required for choice, score, and noul.",
     ),
-  // noul: {true, false} descriptions (optional). choice: {option: description|null}.
+  // noul: null or {true, false} descriptions. choice: {option: description|null}.
   // score: [level descriptions] (>= 2).
   criteria: z
     .union([
@@ -54,18 +52,22 @@ const specFields = {
       z
         .array(z.unknown())
         .min(2),
+      z.null(),
     ])
     .optional()
     .describe(
-      "choice: {option: description|null}; score: ordered level descriptions (2-10); omit for noul.",
+      "choice: {option: description|null}; score: ordered level descriptions (2-10); noul accepts null or optional {true: description, false: description}.",
     ),
 };
 
 const specError = {
   // Unknown keys (e.g. a "choice": true shorthand) must reject, not be
   // stripped -- with a caller-visible fix hint naming the offending field.
+  // A root-level invalid type (the spec itself is not an object) falls back
+  // to the questions-map hint.
   error: (iss) => {
     const key = iss.keys?.[0] ?? iss.path?.at(-1);
+    if (key === undefined) return SCHEMA_HINTS.expectedMap;
     if (key === "choice" || key === "choices") {
       return SCHEMA_HINTS.useCriteriaNot(key);
     }
@@ -73,15 +75,44 @@ const specError = {
   },
 };
 
-const specRefinements = (spec, ctx) => {
-  // Missing type surfaces as the named fix hint (see specFields.type).
-  if (spec.type === undefined) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["type"],
-      message: SCHEMA_HINTS.missingType,
-    });
+// Quiet spec normalization, applied before validation: (a) an explicit noul
+// type with {yes, no} string criteria is rewritten to {true, false}; (b) a
+// missing type is inferred from the criteria shape (array of >= 2 -> score,
+// {true, false} or {yes, no} string map -> noul, any other plain object ->
+// choice). Never runs when the caller already named a type. Non-object spec
+// values pass through untouched so the base parse reports the failure.
+const normalizeSpec = (spec) => {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return spec;
+  const { type, criteria } = spec;
+  const isStringMap = (value) =>
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.values(value).every((v) => typeof v === "string");
+  const keysOf = (value) => Object.keys(value).sort().join(",");
+  const noulRewrite = (yes, no) => ({ true: yes, false: no });
+  // (a) explicit noul type: only the exact {yes, no} string map is rewritten.
+  if (type === "noul" && isStringMap(criteria) && keysOf(criteria) === "no,yes") {
+    return { ...spec, criteria: noulRewrite(criteria.yes, criteria.no) };
   }
+  // No inference when the caller named a type.
+  if (type !== undefined) return spec;
+  if (Array.isArray(criteria)) {
+    return criteria.length >= 2 ? { ...spec, type: "score" } : spec;
+  }
+  if (isStringMap(criteria)) {
+    const keys = keysOf(criteria);
+    if (keys === "false,true") return { ...spec, type: "noul" };
+    if (keys === "no,yes") {
+      return { ...spec, type: "noul", criteria: noulRewrite(criteria.yes, criteria.no) };
+    }
+    return { ...spec, type: "choice" };
+  }
+  if (criteria && typeof criteria === "object") return { ...spec, type: "choice" };
+  return spec;
+};
+
+const specRefinements = (spec, ctx) => {
   // API limit: choice questions accept at most 255 options.
   if (
     spec.type === "choice" &&
@@ -110,39 +141,24 @@ const specRefinements = (spec, ctx) => {
 // The same spec carries the refinement-stage fix hints (API limits): the
 // caller-visible messages live here only, one shape for both advertising and
 // hints.
-export const questionSpec = z
-  .strictObject(
-    {
-      type: specFields.type,
-      instructions: specFields.instructions,
-      criteria: specFields.criteria,
-    },
-    specError,
-  )
-  .superRefine(specRefinements);
+export const questionSpec = z.preprocess(
+  normalizeSpec,
+  z
+    .strictObject(
+      {
+        type: specFields.type,
+        instructions: specFields.instructions,
+        criteria: specFields.criteria,
+      },
+      specError,
+    )
+    .superRefine(specRefinements),
+);
 
-// Questions map with pre-parse fix hints: an array (or null) reaches the
-// caller as a named hint rather than a bare zod "expected object" error.
-// Spec-level hints (missing type, unknown keys, API limits) come from
+// Questions map with a pre-parse fix hint: an array, null, or missing value
+// reaches the caller as a named hint rather than a bare zod "expected object"
+// error. Spec-level hints (missing type, unknown keys, API limits) come from
 // questionSpec itself; no parallel hints variant is needed.
-export const questionsSchema = z
-  .union([
-    z.record(z.string().min(1), questionSpec),
-    z.array(z.unknown()),
-    z.null(),
-  ])
-  .superRefine((qs, ctx) => {
-    if (Array.isArray(qs)) {
-      ctx.addIssue({
-        code: "custom",
-        message: SCHEMA_HINTS.expectedMapGotArray,
-      });
-      return;
-    }
-    if (qs === null || qs === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        message: SCHEMA_HINTS.expectedMap,
-      });
-    }
-  });
+export const questionsSchema = z.record(z.string().min(1), questionSpec, {
+  error: () => SCHEMA_HINTS.expectedMap,
+});

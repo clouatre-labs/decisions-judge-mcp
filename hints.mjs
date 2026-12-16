@@ -37,8 +37,6 @@ export const SCHEMA_HINTS = {
     "choice criteria supports at most 255 options; reduce options or split into multiple choice questions",
   scoreMaxLevels:
     "score criteria supports at most 10 levels; reduce levels or split into multiple score questions",
-  expectedMapGotArray:
-    'expected a map of named question specs, got an array; use {name: {type: "noul", instructions: "..."}}',
   expectedMap:
     'expected a map of named question specs; use {name: {type: "noul", instructions: "..."}}',
 };

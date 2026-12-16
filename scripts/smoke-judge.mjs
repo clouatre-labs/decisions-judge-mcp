@@ -23,6 +23,8 @@ import {
   validateImages,
   validateQuestions,
 } from "../core.mjs";
+import { questionsSchema } from "../schema.mjs";
+import { z } from "zod";
 
 const TIMEOUT_MS = 10_000;
 
@@ -673,6 +675,33 @@ async function runOfflineClefTests() {
       }
       ok("dispatchClef dispatches with ctx undefined or missing mcpReq");
     }
+
+    // Quiet rewrite end-to-end: a noul spec with {yes, no} criteria is
+    // rewritten by the schema preprocess, then dispatches successfully
+    // through the mocked fetch -- the provider body carries {true, false}.
+    {
+      let calls = 0;
+      let lastBody = null;
+      globalThis.fetch = async (url, init) => {
+        calls++;
+        lastBody = JSON.parse(init?.body ?? "{}");
+        return fakeResponse({ body: CLEF_BODY });
+      };
+      const parsed = questionsSchema.parse({
+        is_bug: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
+      });
+      const out = await clefJudge({ state: { build: "green" }, questions: parsed });
+      if (
+        out.fallback !== false ||
+        out.answers?.is_bug !== "yes" ||
+        calls !== 1 ||
+        JSON.stringify(lastBody.questions?.is_bug?.criteria) !== JSON.stringify({ true: "a", false: "b" }) ||
+        "yes" in (lastBody.questions?.is_bug?.criteria ?? {})
+      ) {
+        fail(`noul {yes,no} rewrite dispatch: unexpected result ${JSON.stringify(out)} body ${JSON.stringify(lastBody)}`);
+      }
+      ok("noul {yes,no} criteria rewritten to {true,false} and dispatched (mocked)");
+    }
   } finally {
     globalThis.fetch = savedFetch;
     if (savedEnv.token === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
@@ -977,6 +1006,83 @@ async function runCoreTests() {
   }
 }
 
+// Offline schema coverage: questionsSchema parse/advertising behaviors in
+// process, no server spawn and no network.
+async function runSchemaTests() {
+  // Happy path: criteria:null is accepted on a noul spec.
+  const nullCriteria = questionsSchema.safeParse({
+    q: { type: "noul", instructions: "Is this a defect?", criteria: null },
+  });
+  if (!nullCriteria.success) {
+    fail(`questionsSchema criteria:null: unexpected ${JSON.stringify(nullCriteria.error.issues)}`);
+  }
+  ok("questionsSchema accepts criteria:null on a noul spec");
+
+  // Happy path: the advertised JSON Schema lists "type" as required and is a
+  // plain object map (no array/null union branch).
+  const advertised = z.toJSONSchema(questionsSchema);
+  if (advertised.type !== "object") {
+    fail(`questionsSchema advertised type: ${JSON.stringify(advertised).slice(0, 200)}`);
+  }
+  if (advertised.anyOf || advertised.oneOf || advertised.prefixItems) {
+    fail(`questionsSchema advertises a union branch: ${JSON.stringify(advertised).slice(0, 200)}`);
+  }
+  const required = advertised.additionalProperties?.required ?? [];
+  if (!required.includes("type")) {
+    fail(`questionsSchema advertised required lacks "type": ${JSON.stringify(advertised).slice(0, 300)}`);
+  }
+  ok(`z.toJSONSchema advertises required [${required.join(", ")}] on a plain object map`);
+
+  // Edge cases: missing type with non-inferable criteria yields the
+  // missing-type hint; array and null questions input yield the expected-map
+  // hint.
+  const missingType = questionsSchema.safeParse({ q: { instructions: "x" } });
+  if (
+    missingType.success ||
+    !missingType.error.issues.some((i) => i.message === 'missing "type" (noul|choice|score)')
+  ) {
+    fail(`questionsSchema missing type: unexpected ${JSON.stringify(missingType.success ? null : missingType.error.issues)}`);
+  }
+  for (const [label, input] of [
+    ["array", [{ type: "noul", instructions: "flat question" }]],
+    ["null", null],
+  ]) {
+    const got = questionsSchema.safeParse(input);
+    if (
+      got.success ||
+      !got.error.issues.some((i) => i.message.startsWith("expected a map of named question specs"))
+    ) {
+      fail(`questionsSchema ${label} input: unexpected ${JSON.stringify(got.success ? null : got.error.issues)}`);
+    }
+  }
+  ok("questionsSchema missing-type hint and expected-map hint for array/null input");
+
+  // Happy path: quiet preprocess rewrites and type inference.
+  const rewrite = questionsSchema.parse({
+    q: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
+  });
+  if (JSON.stringify(rewrite.q.criteria) !== JSON.stringify({ true: "a", false: "b" })) {
+    fail(`explicit noul {yes,no} not rewritten: ${JSON.stringify(rewrite.q.criteria)}`);
+  }
+  const inferred = questionsSchema.parse({
+    score: { instructions: "rate", criteria: ["low", "high"] },
+    noul: { instructions: "Is this green?", criteria: { yes: "y", no: "n" } },
+    choice: { instructions: "pick", criteria: { a: "x", b: "y" } },
+  });
+  if (
+    inferred.score.type !== "score" ||
+    inferred.noul.type !== "noul" ||
+    JSON.stringify(inferred.noul.criteria) !== JSON.stringify({ true: "y", false: "n" }) ||
+    inferred.choice.type !== "choice"
+  ) {
+    fail(`type inference from criteria shape: ${JSON.stringify(inferred)}`);
+  }
+  // Non-object spec values pass through untouched (base parse reports it).
+  const passthrough = questionsSchema.safeParse({ q: "not a spec" });
+  if (passthrough.success) fail("questionsSchema accepted a string spec");
+  ok("preprocess: {yes,no} rewrite and score/noul/choice type inference");
+}
+
 // Startup-failure assertions: spawn node server.mjs with a controlled env and
 // require a non-zero exit with the offending variable named on stderr.
 function runStartupFailureCase(label, envOverrides, expectPattern) {
@@ -1222,7 +1328,7 @@ async function runStdioDefaultPathTest() {
   if (!msg8.result?.isError || !text8) {
     stdioFail(`expected INVALID_PARAMS for array questions, got: ${JSON.stringify(msg8).slice(0, 300)}`);
   }
-  if (!/expected a map of named question specs, got an array/.test(text8)) {
+  if (!/expected a map of named question specs/.test(text8)) {
     stdioFail(`expected array-questions hint, got: ${text8}`);
   }
   ok(`array-questions hint: ${text8.slice(0, 200)}`);
@@ -1282,12 +1388,14 @@ async function runStdioDefaultPathTest() {
   }
   ok(`256 choice options rejected: ${text11.slice(0, 120)}`);
 
-  // Noul with criteria must return the clef-specific fix-hint fallback
-  // envelope, before any request is sent.
+  // Noul with a criteria map that is not exactly {yes, no} is not rewritten:
+  // it passes the zod record (string values) and is rejected by the core
+  // noul-criteria shape check before any request is sent. The exact {yes, no}
+  // rewrite is covered offline (questionsSchema.parse + mocked dispatch).
   const msg12 = await judge({
     state: { build: "green" },
     questions: {
-      is_bug: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
+      is_bug: { type: "noul", instructions: "Is this a defect?", criteria: { true: "a", false: "b", maybe: "c" } },
     },
   });
   const text12 = contentText(msg12);
@@ -1332,6 +1440,34 @@ async function runStdioDefaultPathTest() {
   }
   ok("noul criteria other shapes rejected with shape hint");
 
+  // Edge case: state nested just past the explicit 100-level nesting limit
+  // must land in the fallback envelope with the fix hint, and the server must
+  // stay responsive. 101 levels is far below any stack limit, so the client's
+  // JSON.stringify handles it trivially on every runtime.
+  const deepState = {};
+  let deepCursor = deepState;
+  for (let i = 0; i < 101; i++) {
+    deepCursor.a = {};
+    deepCursor = deepCursor.a;
+  }
+  const msgDeep = await judge({ state: deepState, questions: { q: { type: "noul", instructions: "Is this green?" } } });
+  const textDeep = contentText(msgDeep);
+  let payloadDeep;
+  try {
+    payloadDeep = JSON.parse(textDeep);
+  } catch {
+    stdioFail(`deep-state content is not JSON: ${String(textDeep).slice(0, 200)}`);
+  }
+  if (payloadDeep.fallback !== true || typeof payloadDeep.error !== "string" ||
+    !payloadDeep.error.includes("state nesting exceeds 100 levels")) {
+    stdioFail(`deep state: expected nesting-limit fallback, got: ${String(textDeep).slice(0, 200)}`);
+  }
+  const exitCodeDeepProbe = await client.request("tools/list");
+  if (exitCodeDeepProbe.error) {
+    stdioFail(`server unresponsive after deep-state fallback: ${JSON.stringify(exitCodeDeepProbe.error).slice(0, 200)}`);
+  }
+  ok(`deep state returned fallback envelope and server stayed responsive: ${payloadDeep.error.slice(0, 80)}`);
+
   // Assert: graceful shutdown; the script continues only after a clean exit.
   const exitCode = await client.close();
   if (exitCode !== 0) stdioFail(`server exited with code ${exitCode}`);
@@ -1339,6 +1475,7 @@ async function runStdioDefaultPathTest() {
 
 await runOfflineClefTests();
 await runCoreTests();
+await runSchemaTests();
 
 await runStartupFailureCase(
   "missing CLOUDFLARE_API_TOKEN",
@@ -1353,6 +1490,15 @@ await runStartupFailureCase(
     CLOUDFLARE_ACCOUNT_ID: "bad account id",
   },
   /CLOUDFLARE_ACCOUNT_ID/,
+);
+
+await runStartupFailureCase(
+  "whitespace CLOUDFLARE_API_TOKEN",
+  {
+    CLOUDFLARE_API_TOKEN: "dummy token",
+    CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+  },
+  /whitespace/,
 );
 
 // JUDGE_PROVIDER is no longer read: any value, including the removed v1

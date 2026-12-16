@@ -35,6 +35,10 @@ if (!process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_TOKEN.trim()
   console.error("CLOUDFLARE_API_TOKEN must be set to a non-empty value");
   process.exit(1);
 }
+if (/\s/.test(process.env.CLOUDFLARE_API_TOKEN)) {
+  console.error("CLOUDFLARE_API_TOKEN must not contain whitespace");
+  process.exit(1);
+}
 if (!/^[a-f0-9]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID ?? "")) {
   console.error("CLOUDFLARE_ACCOUNT_ID must be a 32-character hex account id");
   process.exit(1);
@@ -97,17 +101,22 @@ const { name, version } = createRequire(import.meta.url)("./package.json");
 // Deep copy of a JSON-like value keeping only own enumerable keys except
 // "__proto__" (prototype-pollution guard). Strings pass through; arrays and
 // plain objects are rebuilt recursively.
-function stripProtoKeys(value) {
-  if (Array.isArray(value)) return value.map(stripProtoKeys);
+function stripProtoKeys(value, depth = 0) {
+  if (depth > MAX_DEPTH) throw new Error(`state nesting exceeds ${MAX_DEPTH} levels; flatten the state`);
+  if (Array.isArray(value)) return value.map((v) => stripProtoKeys(v, depth + 1));
   if (value && typeof value === "object") {
     const out = {};
     for (const key of Object.keys(value)) {
-      if (key !== "__proto__") out[key] = stripProtoKeys(value[key]);
+      if (key !== "__proto__") out[key] = stripProtoKeys(value[key], depth + 1);
     }
     return out;
   }
   return value;
 }
+
+// Maximum nesting depth accepted by stripProtoKeys. Enforced explicitly so a
+// pathological payload gets a clear fix hint like the payload cap.
+const MAX_DEPTH = 100;
 
 // Payload size cap: {state, questions} serialized must stay within 256 KiB.
 const MAX_PAYLOAD_BYTES = 262144;
@@ -139,9 +148,12 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
       // Diagnostics must never affect the tool result.
     }
   };
-  const cleanState = stripProtoKeys(state);
-  const cleanQuestions = stripProtoKeys(questions);
-  const cleanImages = stripProtoKeys(images);
+  // Sanitization runs inside the try below: a pathological payload (e.g. a
+  // state object nested deeper than the nesting limit in stripProtoKeys)
+  // lands in the fallback envelope like any other failure.
+  let cleanState;
+  let cleanQuestions;
+  let cleanImages;
   // Pre-dispatch validation, cheap checks first: question specs (including the
   // merged noul instructions/criteria check), then the payload cap, then
   // image cross-validation, then image loading (disk reads last). One try
@@ -150,6 +162,9 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
   let encodedImages = {};
   let validationError = null;
   try {
+    cleanState = stripProtoKeys(state);
+    cleanQuestions = stripProtoKeys(questions);
+    cleanImages = stripProtoKeys(images);
     // Image limits follow the resolved model (request override, else
     // JUDGE_MODEL, else clef); an unknown model is rejected here, before any
     // image check, with the same error text as the provider resolver.

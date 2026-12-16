@@ -60,16 +60,17 @@ try {
     fail("images field description lacks the reference and score-exclusion rules");
   }
 
-  // Act: a noul question carrying criteria is rejected locally with a
-  // fallback envelope before any request is sent (dummy credentials; the
-  // validation gate fires before dispatch, so no network happens). The hint
-  // names the question and the remedy, never the criteria values.
+  // Act: a noul question whose criteria carries an extra key is rejected
+  // locally with a fallback envelope before any request is sent (dummy
+  // credentials; the validation gate fires before dispatch, so no network
+  // happens). The hint names the question and the remedy, never the criteria
+  // values.
   const ok = await server.request("tools/call", {
     name: "judge",
     arguments: {
       state: { build: "green" },
       questions: {
-        is_bug: { type: "noul", instructions: "Is this a defect?", criteria: { yes: "a", no: "b" } },
+        is_bug: { type: "noul", instructions: "Is this a defect?", criteria: { true: "a", false: "b", maybe: "c" } },
         clean: { type: "noul", instructions: "Is this green?" },
       },
     },
