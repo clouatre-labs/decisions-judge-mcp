@@ -4,6 +4,8 @@
 
 import { readFileSync, statSync } from "node:fs";
 
+import { HINTS, questionHintPrefix } from "./hints.mjs";
+
 export function isRateLimit(err) {
   return err?.status === 429;
 }
@@ -44,7 +46,7 @@ export function validateQuestionSpec(spec, name) {
   // Caller-visible hint prefix: names the offending question so a multi-question
   // request can be fixed in one round-trip. Aggregates only -- never echoes
   // spec content (instructions/criteria values) back to the caller.
-  const hint = name ? `questions.${name}: ` : "";
+  const hint = name ? questionHintPrefix(name) : "";
   const hasInstructions =
     spec.instructions !== undefined &&
     spec.instructions !== null &&
@@ -53,24 +55,24 @@ export function validateQuestionSpec(spec, name) {
       : typeof spec.instructions === "object");
   if (spec.type === "choice") {
     if (!hasInstructions) {
-      throw new Error(`${hint}choice question requires "instructions"; add instructions text naming the question`);
+      throw new Error(`${hint}${HINTS.choiceRequiresInstructions}`);
     }
     if (!spec.criteria || Array.isArray(spec.criteria) || typeof spec.criteria !== "object") {
-      throw new Error(`${hint}choice question requires "criteria" as an object of {option: description}; add criteria mapping each option name to a description`);
+      throw new Error(`${hint}${HINTS.choiceRequiresCriteriaMap}`);
     }
     if (Object.keys(spec.criteria).length < 2) {
-      throw new Error(`${hint}choice criteria requires at least 2 options; add more options to the criteria map`);
+      throw new Error(`${hint}${HINTS.choiceCriteriaMinOptions}`);
     }
   } else if (spec.type === "score") {
     if (!hasInstructions) {
-      throw new Error(`${hint}score question requires "instructions"; add instructions text naming the question`);
+      throw new Error(`${hint}${HINTS.scoreRequiresInstructions}`);
     }
     if (!Array.isArray(spec.criteria) || spec.criteria.length < 2) {
-      throw new Error(`${hint}score question requires "criteria" as an ordered array of at least two level descriptions; add criteria like ["low", "high"]`);
+      throw new Error(`${hint}${HINTS.scoreRequiresCriteriaArray}`);
     }
   } else if (spec.type === "noul") {
     if (!hasInstructions) {
-      throw new Error(`${hint}noul question requires "instructions"; add instructions text naming the question`);
+      throw new Error(`${hint}${HINTS.noulRequiresInstructions}`);
     }
     if (spec.criteria !== undefined && spec.criteria !== null) {
       const c = spec.criteria;
@@ -82,7 +84,7 @@ export function validateQuestionSpec(spec, name) {
         typeof c.true === "string" &&
         typeof c.false === "string";
       if (!valid) {
-        throw new Error(`${hint}noul criteria must be an object of {true: description, false: description} (what yes and no mean); other shapes get HTTP 422 from the clef provider`);
+        throw new Error(`${hint}${HINTS.noulCriteriaShape}`);
       }
     }
   }

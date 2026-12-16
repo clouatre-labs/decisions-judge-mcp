@@ -21,6 +21,7 @@
   "files": [
     "server.mjs",
     "core.mjs",
+    "hints.mjs",
     "schema.mjs",
     "providers/clef.mjs",
     "README.md",
