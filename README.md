@@ -158,9 +158,11 @@ Instructions and criteria values accept either plain strings or arbitrary JSON s
 
 | Question type | `criteria` | Answer |
 | --- | --- | --- |
-| `noul` | omit | yes/no probability |
+| `noul` | omit, `null`, or optional `{true: description, false: description}` | yes/no probability |
 | `choice` | `{option: description\|null}` | winning option name |
 | `score` | ordered array of level descriptions | best matching level |
+
+Each question must name its `type` explicitly. As a quiet convenience, a missing `type` is inferred from the `criteria` shape (ordered array → `score`, `{true, false}` or `{yes, no}` string map → `noul`, any other object → `choice`), and an explicit `noul` spec with `{yes, no}` criteria is rewritten to `{true, false}` before dispatch; nothing is echoed back to the caller when either rewrite applies.
 
 ### Image-backed noul and choice questions (preview)
 
