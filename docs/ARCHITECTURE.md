@@ -8,12 +8,12 @@ Cloudflare's Clef decision model via Workers AI.
 
 | Module | Role |
 | --- | --- |
-| `server.mjs` | Entry point (`bin`). MCP server over stdio (newline-delimited JSON-RPC via `serveStdio`); registers the `judge` tool and the prompt templates; validates question specs with zod before any provider call; enforces the 256 KiB payload limit; clef is the only backend (`JUDGE_PROVIDER` is no longer read). |
+| `server.mjs` | Entry point (`bin`). MCP server over stdio (newline-delimited JSON-RPC via `serveStdio`); registers the `judge` tool; validates question specs with zod before any provider call; enforces the 256 KiB payload limit; clef is the only backend (`JUDGE_PROVIDER` is no longer read). |
 | `core.mjs` | Provider-neutral helpers: MCP envelope construction, fallback envelopes, and the shared question/image validation checks. No network, no provider imports. |
-| `prompts.mjs` | Static, version-stamped decision-pattern prompt templates. Pure text builders — no execution, no network at resolution time. |
-| `providers/clef.mjs` | The only backend. Runs Cloudflare's Clef decision model (default `@cf/cloudflare/clef`, a rolling alias with no version pin; a `clef` or `clef-flash` `model` override selects the same family) through Cloudflare Workers AI; minimal retry (429/transport only), fail-fast on auth errors, secret redaction in error strings. |
-| `schema.mjs` | Zod question specs (`noul`/`choice`/`score`) and their caller-visible fix hints; shared with aptu.dev via the `decisions-judge-mcp/schema` package subpath. |
-| `scripts/smoke.mjs`, `scripts/smoke-judge.mjs`, `scripts/smoke-server.mjs` | Smoke tests: prompts (MCP stdio initialize handshake), judge contract (offline stubbed fetch, spawned-server env validation), and server (stdio handshake, clef fixtures, schema subpath). |
+| `hints.mjs` | Caller-visible question hint strings, single-sourced so each literal exists once; imported by `core.mjs` (pre-dispatch validation) and `schema.mjs` (zod fix hints). Imports nothing from `core` or `schema`, so no circular imports. |
+| `providers/clef.mjs` | The only backend. Runs Cloudflare's Clef decision model (default `@cf/cloudflare/clef`, a rolling alias with no version pin; a `clef`, `clef-2` or `clef-flash` `model` override selects the same family) through Cloudflare Workers AI; minimal retry (429/transport only, with quota-code 429s failing fast), fail-fast on auth errors, secret redaction in error strings. |
+| `schema.mjs` | Zod question specs (`noul`/`choice`/`score`); the caller-visible fix hints it references live in `hints.mjs`. Shared with aptu.dev via the `decisions-judge-mcp/schema` package subpath. |
+| `scripts/smoke.mjs`, `scripts/smoke-judge.mjs`, `scripts/smoke-server.mjs` | Smoke tests: MCP stdio initialize handshake and server identity, judge contract (offline stubbed fetch, spawned-server env validation), and server (stdio handshake, clef fixtures, schema subpath). |
 
 ## Data flow
 
@@ -35,8 +35,7 @@ Cloudflare's Clef decision model via Workers AI.
 - **No filesystem writes** — the server never writes to disk. The only file
   access is read-only loading of caller-supplied image paths, validated for
   PNG/JPEG magic bytes, dimensions, and size before upload.
-- **No process execution** — no child processes are spawned at request time;
-  prompts are pure text builders.
+- **No process execution** — no child processes are spawned at request time.
 - **Credentials via environment only** — Cloudflare's
   `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` are read from the
   environment at startup; they are never logged, and Cloudflare error strings

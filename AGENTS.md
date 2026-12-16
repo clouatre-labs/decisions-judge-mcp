@@ -2,15 +2,15 @@
 
 ## Project overview
 
-decisions-judge-mcp is an MCP stdio server (Node >= 22, ESM) exposing one `judge` tool backed by Cloudflare's Clef decision model via Workers AI: it sends application state plus typed questions (noul, choice, score) to Clef and returns structured answers; failures return a `{fallback: true, error}` envelope instead of blocking. Layout: `server.mjs` is the entry point, `core.mjs` holds the shared envelope and validation helpers, `schema.mjs` holds the shared judge question schema (zod specs and fix hints, exported as `decisions-judge-mcp/schema`), `prompts.mjs` holds the prompt templates, and `providers/clef.mjs` holds the Clef backend.
+decisions-judge-mcp is an MCP stdio server (Node >= 22, ESM) exposing one `judge` tool backed by Cloudflare's Clef decision model via Workers AI: it sends application state plus typed questions (noul, choice, score) to Clef and returns structured answers; failures return a `{fallback: true, error}` envelope instead of blocking. Layout: `server.mjs` is the entry point, `core.mjs` holds the shared envelope and validation helpers, `schema.mjs` holds the shared judge question schema (zod specs, exported as `decisions-judge-mcp/schema`), `hints.mjs` single-sources the caller-visible hint strings, and `providers/clef.mjs` holds the Clef backend.
 
 ## Stack & Commands
 
 npm on Node >= 22 (CI runs Node 26); MCP SDK + zod for schema validation.
 
 ```sh
-# test:   npm test   # node --check server.mjs + smoke.mjs, smoke-judge.mjs, smoke-server.mjs
-# coverage: npm run test:coverage   # c8, >= 80% lines, wraps npm test
+# test:   npm test   # node --check server.mjs + scripts/smoke.mjs, smoke-judge.mjs, smoke-server.mjs
+# coverage: npm run test:coverage   # c8, >= 90% lines, wraps npm test
 # lint:   npx markdownlint-cli2 "**/*.md"
 # format: npx markdownlint-cli2 --fix "**/*.md"
 ```
