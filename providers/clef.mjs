@@ -99,6 +99,40 @@ function cfErrorEnvelopeMessage(body, redact) {
   return null;
 }
 
+// Cloudflare 429 error-envelope codes that mean the daily free allocation is
+// exhausted (model capacity / daily free tier). Unlike an ordinary rate limit,
+// retrying cannot help, so these fail fast without any backoff.
+const QUOTA_CODES = new Set([3036, 4006]);
+
+// Inspect a parsed 429 body for errors[].code entries in QUOTA_CODES. Returns
+// the redacted Cloudflare message when found, null otherwise (or for any
+// malformed shape). Never throws: JSON parsing happens at the call site and
+// any non-object body degrades to null here.
+function cfQuotaMessage(parsed, redact) {
+  try {
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.errors)) return null;
+    for (const e of parsed.errors) {
+      if (e && typeof e === "object" && QUOTA_CODES.has(e.code)) {
+        const raw = e.message != null ? String(e.message) : `cloudflare quota code ${e.code}`;
+        return redact(raw);
+      }
+    }
+  } catch {
+    // Intentionally swallowed: quota detection is best-effort.
+  }
+  return null;
+}
+
+// Build the fail-fast error for a quota-exhausted 429: carries the
+// quotaExhausted flag so core.mjs fallbackFrom maps it to the
+// allocation-exhausted message instead of the retry-shortly text.
+function quotaError(message, status) {
+  const err = new Error(message);
+  err.status = status;
+  err.quotaExhausted = true;
+  return err;
+}
+
 // A usable answers payload is a plain (non-null, non-array) object; arrays and
 // other exotic objects fail the check and fall into the fallback envelope.
 function isPlainObject(value) {
@@ -185,13 +219,23 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
       continue;
     }
     if (res.status === 429 && attempt < RETRY_LIMIT) {
-      // Consume/cancel the 429 body before backing off; honor Retry-After
-      // (seconds or HTTP-date, clamped) when present.
+      // Parse the 429 envelope before draining: quota codes (3036/4006) mean
+      // the daily free allocation is exhausted, so fail fast on the first
+      // attempt with no backoff. Any other 429 keeps the Retry-After/backoff
+      // path. The body is consumed in every branch (json, drain, cancel) to
+      // keep connection hygiene.
+      let parsed429 = null;
       try {
-        await res.arrayBuffer();
+        parsed429 = await res.json();
       } catch {
-        res.body?.cancel().catch(() => {});
+        try {
+          await res.arrayBuffer();
+        } catch {
+          res.body?.cancel().catch(() => {});
+        }
       }
+      const quotaMessage = cfQuotaMessage(parsed429, redact);
+      if (quotaMessage !== null) throw quotaError(quotaMessage, res.status);
       lastErr = new Error("cloudflare rate limited");
       lastErr.status = res.status;
       lastWaitMs = retryAfterMs(res.headers?.get("retry-after")) ?? BACKOFF_MS * (attempt + 1);
@@ -204,6 +248,12 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
       parsed = null;
     }
     if (!res.ok) {
+      // Final-attempt 429: still honor the quota codes so a quota response on
+      // the last retry maps to the allocation-exhausted message too.
+      if (res.status === 429) {
+        const quotaMessage = cfQuotaMessage(parsed, redact);
+        if (quotaMessage !== null) throw quotaError(quotaMessage, res.status);
+      }
       const err = new Error(cfErrorEnvelopeMessage(parsed, redact) ?? "cloudflare request failed");
       err.status = res.status;
       throw err;
