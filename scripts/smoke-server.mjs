@@ -1,7 +1,6 @@
 // Smoke test for the MCP stdio server (no network): starts server.mjs with
-// dummy clef credentials, performs the initialize handshake, lists tools and
-// prompts, calls the judge tool with a pre-dispatch-invalid noul question
-// expecting a fallback envelope, and calls it with invalid input expecting a
+// dummy credentials, calls the judge tool with a pre-dispatch-invalid noul
+// question expecting a fallback envelope, and calls it with invalid input expecting a
 // tool error. Exits 0 on success, non-zero on any failure or timeout.
 import { startServer } from "./lib/stdio-client.mjs";
 

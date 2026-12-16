@@ -22,7 +22,6 @@
     "server.mjs",
     "core.mjs",
     "schema.mjs",
-    "prompts.mjs",
     "providers/clef.mjs",
     "README.md",
     "LICENSE"
