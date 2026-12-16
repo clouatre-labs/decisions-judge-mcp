@@ -4,6 +4,8 @@
 
 import { z } from "zod";
 
+import { SCHEMA_HINTS } from "./hints.mjs";
+
 // EntryType: SDK accepts a string or arbitrary JSON structure.
 export const entryType = z.union([
   z.string().min(1),
@@ -23,7 +25,7 @@ const specFields = {
   type: z
     .enum(["noul", "choice", "score"], {
       error: (iss) =>
-        iss.input === undefined ? 'missing "type" (noul|choice|score)' : undefined,
+        iss.input === undefined ? SCHEMA_HINTS.missingType : undefined,
     })
     .optional()
     .describe(
@@ -65,9 +67,9 @@ const specError = {
   error: (iss) => {
     const key = iss.keys?.[0] ?? iss.path?.at(-1);
     if (key === "choice" || key === "choices") {
-      return `use "criteria", not "${key}"`;
+      return SCHEMA_HINTS.useCriteriaNot(key);
     }
-    return `unrecognized field "${key}"; use "type", "instructions", "criteria"`;
+    return SCHEMA_HINTS.unrecognizedField(key);
   },
 };
 
@@ -77,7 +79,7 @@ const specRefinements = (spec, ctx) => {
     ctx.addIssue({
       code: "custom",
       path: ["type"],
-      message: 'missing "type" (noul|choice|score)',
+      message: SCHEMA_HINTS.missingType,
     });
   }
   // API limit: choice questions accept at most 255 options.
@@ -90,8 +92,7 @@ const specRefinements = (spec, ctx) => {
     ctx.addIssue({
       code: "custom",
       path: ["criteria"],
-      message:
-        "choice criteria supports at most 255 options; reduce options or split into multiple choice questions",
+      message: SCHEMA_HINTS.choiceMaxOptions,
     });
   }
   // API limit: score questions accept at most 10 levels (kept out of the
@@ -100,8 +101,7 @@ const specRefinements = (spec, ctx) => {
     ctx.addIssue({
       code: "custom",
       path: ["criteria"],
-      message:
-        "score criteria supports at most 10 levels; reduce levels or split into multiple score questions",
+      message: SCHEMA_HINTS.scoreMaxLevels,
     });
   }
 };
@@ -135,14 +135,14 @@ export const questionsSchema = z
     if (Array.isArray(qs)) {
       ctx.addIssue({
         code: "custom",
-        message: 'expected a map of named question specs, got an array; use {name: {type: "noul", instructions: "..."}}',
+        message: SCHEMA_HINTS.expectedMapGotArray,
       });
       return;
     }
     if (qs === null || qs === undefined) {
       ctx.addIssue({
         code: "custom",
-        message: 'expected a map of named question specs; use {name: {type: "noul", instructions: "..."}}',
+        message: SCHEMA_HINTS.expectedMap,
       });
     }
   });
