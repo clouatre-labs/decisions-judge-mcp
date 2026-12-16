@@ -29,9 +29,11 @@ const specFields = {
     .describe(
       "noul = yes/no probability; choice = pick an option; score = ordered rating.",
     ),
-  // Required for choice and score; for noul, criteria may stand in.
-  instructions: entryType
-    .nullable()
+  // Required for choice and score; for noul, criteria may stand in. The
+  // union-level error keeps wrongly-typed values (e.g. instructions: 42) on
+  // a named fix hint instead of a bare "Invalid input".
+  instructions: z
+    .union([entryType, z.null()], { error: () => SCHEMA_HINTS.instructionsType })
     .optional()
     .describe(
       "Narrow, self-contained, predicate-positive question text; one trait per question. Required for choice, score, and noul.",
@@ -53,7 +55,7 @@ const specFields = {
         .array(z.unknown())
         .min(2),
       z.null(),
-    ])
+    ], { error: () => SCHEMA_HINTS.criteriaType })
     .optional()
     .describe(
       "choice: {option: description|null}; score: ordered level descriptions (2-10); noul accepts null or optional {true: description, false: description}.",
@@ -70,6 +72,12 @@ const specError = {
     if (key === undefined) return SCHEMA_HINTS.expectedMap;
     if (key === "choice" || key === "choices") {
       return SCHEMA_HINTS.useCriteriaNot(key);
+    }
+    // A bare question sent in place of the map: the record keys are the
+    // spec's own field names. Point at the {name: {...}} shape instead of
+    // "unrecognized field".
+    if (key === "type" || key === "instructions" || key === "criteria") {
+      return SCHEMA_HINTS.wrapInMap;
     }
     return SCHEMA_HINTS.unrecognizedField(key);
   },

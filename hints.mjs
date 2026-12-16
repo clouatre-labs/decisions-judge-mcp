@@ -39,4 +39,10 @@ export const SCHEMA_HINTS = {
     "score criteria supports at most 10 levels; reduce levels or split into multiple score questions",
   expectedMap:
     'expected a map of named question specs; use {name: {type: "noul", instructions: "..."}}',
+  wrapInMap:
+    'expected a map of named question specs; wrap the question as {name: {type: "noul", instructions: "..."}}',
+  instructionsType:
+    '"instructions" must be a string or JSON structure naming the question',
+  criteriaType:
+    '"criteria" must be an object, an array of at least two level descriptions, or null',
 };
