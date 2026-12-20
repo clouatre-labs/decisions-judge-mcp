@@ -21,7 +21,7 @@ jobs:
       contents: read
       security-events: write # needed for SARIF upload
       actions: read # codeql-action upload bookkeeping
-    uses: clouatre-labs/.github/.github/workflows/security-lint-sarif.yml@5e9faf0298b394e1f9450dbb65be4aad0a77f69f # main
+    uses: clouatre-labs/.github/.github/workflows/security-lint-sarif.yml@d2f40caa07979a19ef51c77b8a75a84705243428 # main
     with:
       label: ubuntu-26.04-arm
       furet: true
