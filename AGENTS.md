@@ -61,3 +61,7 @@ Audit records live in `docs/audit/` as `YYYY-MM-DD-slug.md`. Follow the existing
 - Add dependencies without justification in the PR description
 - Implement features not specified in the assigned issue
 - Modify files outside the scope of the assigned issue
+
+## Issues and pull requests
+
+Before writing an issue or PR body, run `gh repo view --json issueTemplates,pullRequestTemplates` and fill in every heading of the matching template. Issue templates are inherited from [clouatre-labs/.github](https://github.com/clouatre-labs/.github); only the PR template is local.
