@@ -44,6 +44,10 @@ git checkout -b feat/short-description origin/main
 
 - One logical change per branch. Keep PRs focused and atomic.
 
+## Tests and documentation
+
+Every new feature or behavior change must add or update a test in `scripts/smoke*.mjs`. Update the documentation in the same pull request. Run `npm test` before you push; CI runs it on every pull request.
+
 ## Pull request flow
 
 1. Push your branch and open a PR against `main`.
