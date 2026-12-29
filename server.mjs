@@ -39,7 +39,7 @@ if (!/^[a-f0-9]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID ?? "")) {
 }
 
 // Question specs live in schema.mjs so aptu.dev imports the same definitions.
-const modelDescription = "Optional model override: clef, clef-2 or clef-flash; default clef, or the JUDGE_MODEL environment variable when set.";
+const modelDescription = "Optional model override: clef, clef-2 or clef-flash; default clef-2, or the JUDGE_MODEL environment variable when set.";
 
 const inputSchema = z.object({
   state: z
@@ -155,7 +155,7 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
     cleanQuestions = stripProtoKeys(questions);
     cleanImages = stripProtoKeys(images);
     // Image limits follow the resolved model (request override, else
-    // JUDGE_MODEL, else clef); an unknown model is rejected here, before any
+    // JUDGE_MODEL, else clef-2); an unknown model is rejected here, before any
     // image check, with the same error text as the provider resolver.
     const imageLimits = imageLimitsFor(model);
     // UTF-8 bytes (Buffer.byteLength), not UTF-16 code units, so non-ASCII

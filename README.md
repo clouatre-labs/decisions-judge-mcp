@@ -102,7 +102,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to regenerate the demo.
       "probabilities": { "merge": 0.97, "iterate": 0.02, "escalate": 0.01 }
     }
   },
-  "model": "clef",
+  "model": "clef-2",
   "usage": { "input_tokens": 214, "output_tokens": 18 },
   "fallback": false
 }
@@ -152,7 +152,7 @@ mcp:
 
 ## Tool reference: `judge`
 
-Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, 1-60000 ms; defaults to 60000), `model` (optional override; defaults to `clef` and accepts only `clef`, `clef-2` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-2` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope; when a call omits `model`, the server uses the optional `JUDGE_MODEL` environment variable, falling back to `clef` when unset), and `images` (optional map of asset name → local image file path, see below).
+Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, 1-60000 ms; defaults to 60000), `model` (optional override; defaults to `clef-2` and accepts only `clef`, `clef-2` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-2` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope; when a call omits `model`, the server uses the optional `JUDGE_MODEL` environment variable, falling back to `clef-2` when unset), and `images` (optional map of asset name → local image file path, see below).
 
 Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
 
@@ -224,7 +224,13 @@ The server exposes a single tool, `judge`; the MCP prompts capability was remove
 
 ## Providers
 
-The judge runs on Cloudflare's Clef decision model through Workers AI (default `@cf/cloudflare/clef`, a rolling alias with no version pin; a `clef`, `clef-2` or `clef-flash` `model` override selects the same family, and any other value is rejected before the request with a fallback envelope; set `JUDGE_MODEL` to make one deployment default to `clef-2` without code changes). Prefer `clef` for large state: `clef-flash` has a 24K-token context and silently truncates oversized state, so a decision may be made on partial input. `clef-2` (added 2026-12-11) uses the same API and price with vendor-reported accuracy and latency gains, but is not yet the default pending independent validation, and carries larger image limits than `clef`/`clef-flash` (12 images / 16 MiB total decoded versus 4 / 8 MiB; per-image limits are unchanged). It requires the two Cloudflare variables above; error strings are scrubbed of the token and account id before reaching the caller.
+The judge runs on Cloudflare's Clef decision model through Workers AI (default `@cf/cloudflare/clef-2`, a rolling alias with no version pin; a `clef`, `clef-2` or `clef-flash` `model` override selects the same family, and any other value is rejected before the request with a fallback envelope; set `JUDGE_MODEL` to change one deployment's default without code changes).
+
+`clef-2` (added 2026-12-11) uses the same API and price as `clef`, and in a paired live comparison on 2026-12-29 (700 fresh rows each of BoolQ, ARC-Challenge and MNLI) it was more accurate pooled (exact McNemar p = 0.00044) with p95 latency of 578 ms versus 395 ms. It also carries larger image limits than `clef`/`clef-flash` (12 images / 16 MiB total decoded versus 4 / 8 MiB; per-image limits are unchanged).
+
+Prefer `clef-2` or `clef` for large state: `clef-flash` has a 24K-token context. Cloudflare's docs describe oversized state as truncated, but the live API rejected every oversized request observed on 2026-12-29: HTTP 413 on `clef-flash`, HTTP 422 on `clef` and `clef-2`.
+
+The provider requires the two Cloudflare variables above; error strings are scrubbed of the token and account id before reaching the caller.
 
 ## Development
 

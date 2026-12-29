@@ -1,6 +1,6 @@
 // Smoke tests for the judge tool and provider wiring. All offline: stubbed
 // fetch for the Clef transport, spawned child processes for server startup
-// env validation, and an MCP stdio handshake for the default clef path.
+// env validation, and an MCP stdio handshake for the default provider path.
 // Exits 0 on success, non-zero on any failure or timeout. Requires no real
 // credentials.
 import { readFileSync, writeFileSync, mkdtempSync, statSync, truncateSync } from "node:fs";
@@ -141,7 +141,7 @@ async function runOfflineClefTests() {
       }
       if (
         JSON.stringify(lastBody) !==
-        JSON.stringify({ model: "clef", state: judgeArgs.state, questions: judgeArgs.questions })
+        JSON.stringify({ model: "clef-2", state: judgeArgs.state, questions: judgeArgs.questions })
       ) {
         fail(`clef happy path: unexpected flat body ${JSON.stringify(lastBody)}`);
       }
@@ -180,11 +180,11 @@ async function runOfflineClefTests() {
 
       // Only the Clef family is accepted; every accepted input resolves to a
       // route plus the required body selector.
-      if (DEFAULT_MODEL !== "@cf/cloudflare/clef") {
+      if (DEFAULT_MODEL !== "@cf/cloudflare/clef-2") {
         fail(`clef model pin: DEFAULT_MODEL ${DEFAULT_MODEL}`);
       }
       const resolveCases = [
-        [undefined, "@cf/cloudflare/clef", "clef"],
+        [undefined, "@cf/cloudflare/clef-2", "clef-2"],
         ["clef", "@cf/cloudflare/clef", "clef"],
         ["@cf/cloudflare/clef", "@cf/cloudflare/clef", "clef"],
         ["clef-2", "@cf/cloudflare/clef-2", "clef-2"],
@@ -220,7 +220,7 @@ async function runOfflineClefTests() {
 
       // JUDGE_MODEL env default: an omitted model uses the env value; an
       // explicit request model still wins.
-      process.env.JUDGE_MODEL = "clef-2";
+      process.env.JUDGE_MODEL = "clef";
       try {
         globalThis.fetch = async (url, init) => {
           calls++;
@@ -229,7 +229,7 @@ async function runOfflineClefTests() {
           return fakeResponse({ body: { ...CLEF_BODY, result: { ...CLEF_BODY.result, model: lastBody.model } } });
         };
         const envDefault = await clefJudge({ ...judgeArgs });
-        if (envDefault.model !== "clef-2" || !lastUrl.endsWith("/ai/run/@cf/cloudflare/clef-2") || lastBody.model !== "clef-2") {
+        if (envDefault.model !== "clef" || !lastUrl.endsWith("/ai/run/@cf/cloudflare/clef") || lastBody.model !== "clef") {
           fail(`JUDGE_MODEL default: unexpected result ${JSON.stringify(envDefault)} url=${lastUrl}`);
         }
         const override = await clefJudge({ ...judgeArgs, model: "clef-flash" });
@@ -592,7 +592,7 @@ async function runOfflineClefTests() {
       if (calls !== 1) fail(`clef images data URL: expected 1 fetch call, got ${calls}`);
       if (
         JSON.stringify(lastBody) !==
-        JSON.stringify({ model: "clef", state: judgeArgs.state, questions: judgeArgs.questions, images: wantImages })
+        JSON.stringify({ model: "clef-2", state: judgeArgs.state, questions: judgeArgs.questions, images: wantImages })
       ) {
         fail(`clef images data URL: unexpected body ${JSON.stringify(lastBody)}`);
       }
@@ -601,7 +601,7 @@ async function runOfflineClefTests() {
 
     // Per-model image limits: clef-2 allows 12 images / 16 MiB total decoded;
     // clef and clef-flash stay at 4 / 8 MiB. Resolution mirrors clefJudge
-    // (request model, else JUDGE_MODEL, else clef); unknown values get the
+    // (request model, else JUDGE_MODEL, else clef-2); unknown values get the
     // same error text as resolveModel.
     {
       const CLEF_LIMITS = { maxImages: 4, maxTotalDecodedBytes: 8 * 1024 * 1024 };
@@ -626,7 +626,7 @@ async function runOfflineClefTests() {
         fail(`imageLimitsFor JUDGE_MODEL=clef: ${JSON.stringify(imageLimitsFor(undefined))}`);
       }
       delete process.env.JUDGE_MODEL;
-      if (!limitsEq(imageLimitsFor(undefined), CLEF_LIMITS)) {
+      if (!limitsEq(imageLimitsFor(undefined), CLEF2_LIMITS)) {
         fail(`imageLimitsFor unset env: ${JSON.stringify(imageLimitsFor(undefined))}`);
       }
       let limitsError;
@@ -1176,7 +1176,7 @@ async function runStdioDiscoverTest() {
   if (exitCode !== 0) stdioFail(`server exited with code ${exitCode}`);
 }
 
-// Stdio smoke: default clef path (JUDGE_PROVIDER unset). All judge calls use
+// Stdio smoke: default provider path (JUDGE_PROVIDER unset). All judge calls use
 // inputs that fail pre-dispatch validation so no network request is made.
 async function runStdioDefaultPathTest() {
   const env = { ...process.env };
