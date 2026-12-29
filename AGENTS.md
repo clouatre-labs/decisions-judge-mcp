@@ -13,10 +13,11 @@ npm on Node >= 22 (CI runs Node 26); MCP SDK + zod for schema validation.
 # coverage: npm run test:coverage   # c8, >= 90% lines, wraps npm test
 # lint:   npx markdownlint-cli2 "**/*.md"
 # format: npx markdownlint-cli2 --fix "**/*.md"
+# probe:  node scripts/probe-clef.mjs [model]   # manual, live Clef API; run when a new model ships
 ```
 
 ## Labels and Milestones
-- Canonical labels reuse the Conventional Commits type vocabulary: `feat`, `fix`, `docs`, `chore`, `refactor`, `ci`, `testing`, `perf`, plus domain labels (`dependencies`, `security`); do not mix in the deleted GitHub synonyms (`enhancement`, `bug`, `documentation`, `github_actions`)
+- Canonical labels reuse the Conventional Commits type vocabulary: `feat`, `fix`, `docs`, `chore`, `refactor`, `ci`, `testing`, `perf`, plus domain labels (`dependencies`, `security`); do not apply the GitHub synonyms (`enhancement`, `bug`, `documentation`, `github_actions`)
 - Meta labels are kept: `good first issue`, `help wanted`, `duplicate`, `invalid`, `question`, `wontfix`
 - Milestones are theme-based with a due date; close a milestone when its last issue closes; carry-over work moves to the current quarter milestone (e.g. `Q4 2026`)
 

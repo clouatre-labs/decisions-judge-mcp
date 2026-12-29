@@ -9,13 +9,13 @@
 
 **Typed decisions for AI agents, as an MCP tool.** Ask yes/no probability (`noul`), choice among options, or score on ordered levels about any JSON application state — all questions answered in one fast request. [OpenSSF Best Practices silver certified](https://www.bestpractices.dev/projects/17101).
 
-Powered by [Cloudflare's Clef decision model](https://developers.cloudflare.com/workers-ai/models/clef/) via Workers AI, with a fallback envelope that never blocks. Further reading on decision-model patterns, from the author's [blog](https://clouatre.ca/blog/).
+Powered by [Cloudflare's Clef decision model](https://developers.cloudflare.com/workers-ai/models/clef/) via Workers AI, with a fallback envelope that never blocks. Further reading on decision-model patterns, from the author's [blog](https://clouatre.ca).
 
 > **Breaking change:** the server is clef-only: the `JUDGE_PROVIDER` variable is no longer read (any value, including `typesafe-api` or `cloudflare-workers-ai`, is ignored), and the `TYPESAFE_API_KEY`, `TYPESAFE_DEFAULT_MODEL`, and `TYPESAFE_LONG_CONTEXT` variables are removed. Configure the two Cloudflare variables below instead.
 
 ## Get started
 
-Add to `claude_desktop_config.json` (`~/Library/Application Support/Claude/`) — the same JSON shape works for codex, goose, and pi:
+Add to `claude_desktop_config.json` (`~/Library/Application Support/Claude/`); other clients are covered in [MCP client configuration](#mcp-client-configuration):
 
 ```json
 {
@@ -103,7 +103,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to regenerate the demo.
     }
   },
   "model": "clef-2",
-  "usage": { "input_tokens": 214, "output_tokens": 18 },
+  "usage": { "input_tokens": 214, "output_tokens": 0 },
   "fallback": false
 }
 ```
@@ -113,7 +113,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to regenerate the demo.
 Requires Node >= 22 and Cloudflare credentials (see [Configuration](#configuration)).
 
 ```sh
-npx -y decisions-judge-mcp          # latest
+npx -y decisions-judge-mcp         # latest
 npx -y decisions-judge-mcp@3.0.0   # pinned, for supply-chain reproducibility
 ```
 
@@ -121,8 +121,9 @@ npx -y decisions-judge-mcp@3.0.0   # pinned, for supply-chain reproducibility
 
 - **`CLOUDFLARE_API_TOKEN`** (required): a Cloudflare token with `Account -> Workers AI -> Edit` permission. Retry on rate limits (429) and transport errors is built in (2 retries; the 429 `Retry-After` header is honored when present, with 500ms linear backoff otherwise); auth (401/403) fails fast.
 - **`CLOUDFLARE_ACCOUNT_ID`** (required): the 32-character hex Cloudflare account id.
+- **`JUDGE_MODEL`** (optional): the model used when a call omits `model`: `clef`, `clef-2` or `clef-flash`. Defaults to `clef-2`.
 
-Missing or malformed Cloudflare variables fail fast at startup (non-zero exit naming the offending variable). The legacy `JUDGE_PROVIDER` variable is ignored: clef is the only backend.
+Missing or malformed Cloudflare variables fail fast at startup (non-zero exit naming the offending variable).
 
 ## MCP client configuration
 
@@ -133,34 +134,47 @@ claude mcp add --scope user decisions-judge \
   --env CLOUDFLARE_API_TOKEN=... --env CLOUDFLARE_ACCOUNT_ID=... -- npx -y decisions-judge-mcp
 ```
 
+**codex** (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.decisions-judge]
+command = "npx"
+args = ["-y", "decisions-judge-mcp"]
+
+[mcp_servers.decisions-judge.env]
+CLOUDFLARE_API_TOKEN = "..."
+CLOUDFLARE_ACCOUNT_ID = "..."
+```
+
 **goose** (`~/.config/goose/config.yaml`):
 
 ```yaml
-mcp:
-  servers:
-    decisions-judge:
-      command: npx
-      args:
-        - -y
-        - decisions-judge-mcp
-      env:
-        CLOUDFLARE_API_TOKEN: "..."
-        CLOUDFLARE_ACCOUNT_ID: "..."
+extensions:
+  decisions-judge:
+    type: stdio
+    name: decisions-judge
+    enabled: true
+    cmd: npx
+    args: ["-y", "decisions-judge-mcp"]
+    envs:
+      CLOUDFLARE_API_TOKEN: "..."
+      CLOUDFLARE_ACCOUNT_ID: "..."
+    timeout: 300
 ```
 
-**pi** (`~/.config/pi/mcp.json` or equivalent): same JSON shape as [Get started](#get-started), pointing your coding agent's MCP config at the same command and env.
+**pi** (`~/.pi/agent/mcp.json`, read by [pi-mcp-adapter](https://github.com/nicobailon/pi-mcp-adapter)): same JSON shape as [Get started](#get-started).
 
 ## Tool reference: `judge`
 
 Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, 1-60000 ms; defaults to 60000), `model` (optional override; defaults to `clef-2` and accepts only `clef`, `clef-2` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-2` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope; when a call omits `model`, the server uses the optional `JUDGE_MODEL` environment variable, falling back to `clef-2` when unset), and `images` (optional map of asset name → local image file path, see below).
 
-Clef accepts 1 to 64 questions per request. Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
+Clef accepts 1 to 64 questions per request, and the server rejects a combined `state` and `questions` payload over 256 KiB. Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
 
 | Question type | `criteria` | Answer |
 | --- | --- | --- |
-| `noul` | omit, `null`, or optional `{true: description, false: description}` | yes/no probability |
-| `choice` | `{option: description\|null}` | winning option name |
-| `score` | ordered array of level descriptions | best matching level |
+| `noul` | omit, `null`, or optional `{true: description, false: description}` | `noul`: yes/no probability |
+| `choice` | `{option: description\|null}`, 2 to 255 options | `choice`: winning option name, with `probabilities` and `confidence` |
+| `score` | ordered array of 2 to 10 level descriptions | `score`: probability-weighted level, counted from 0 (can be fractional), with `legend`, `probabilities` and `confidence` |
 
 Each question must name its `type` explicitly. As a quiet convenience, a missing `type` is inferred from the `criteria` shape (ordered array → `score`, `{true, false}` or `{yes, no}` string map → `noul`, any other object → `choice`), and an explicit `noul` spec with `{yes, no}` criteria is rewritten to `{true, false}` before dispatch; nothing is echoed back to the caller when either rewrite applies.
 
@@ -185,7 +199,7 @@ Output: `{answers, model, usage}` on success, `{fallback: true, error}` on failu
 
 ## Writing good questions
 
-Decision models answer short, well-framed questions better than terse ones. A working reference implementation ([LamplighterPaul/jev-piano](https://github.com/LamplighterPaul/jev-piano)) demonstrates the idiom.
+Decision models answer short, well-framed questions better than terse ones. A working reference implementation ([zammitpaul/jev-piano](https://github.com/zammitpaul/jev-piano)) demonstrates the idiom.
 
 Four patterns, all applicable to the three question types (`noul`, `choice`, `score`):
 
@@ -236,9 +250,10 @@ The provider requires the two Cloudflare variables above; error strings are scru
 
 ```sh
 npm ci
-npm test                      # node --check server.mjs, then scripts/smoke.mjs, smoke-judge.mjs, smoke-server.mjs
+npm test                       # node --check server.mjs, then scripts/smoke.mjs, smoke-judge.mjs, smoke-server.mjs
 node server.mjs                # stdio server; needs CLOUDFLARE_API_TOKEN/CLOUDFLARE_ACCOUNT_ID to answer
 npm run test:coverage          # c8 line-coverage gate, >= 90%
+node scripts/probe-clef.mjs    # live Clef probe (images, oversized state); needs the same credentials
 ```
 
 Flagship consumer: [`clouatre-labs/agentic-coder-skill`](https://github.com/clouatre-labs/agentic-coder-skill), which uses `judge` for subagent orchestration and context-window decisions inside an agent harness.
