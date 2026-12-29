@@ -11,8 +11,6 @@
 
 Powered by [Cloudflare's Clef decision model](https://developers.cloudflare.com/workers-ai/models/clef/) via Workers AI, with a fallback envelope that never blocks. Further reading on decision-model patterns, from the author's [blog](https://clouatre.ca).
 
-> **Breaking change:** the server is clef-only: the `JUDGE_PROVIDER` variable is no longer read (any value, including `typesafe-api` or `cloudflare-workers-ai`, is ignored), and the `TYPESAFE_API_KEY`, `TYPESAFE_DEFAULT_MODEL`, and `TYPESAFE_LONG_CONTEXT` variables are removed. Configure the two Cloudflare variables below instead.
-
 ## Get started
 
 Add to `claude_desktop_config.json` (`~/Library/Application Support/Claude/`); other clients are covered in [MCP client configuration](#mcp-client-configuration):
@@ -114,7 +112,7 @@ Requires Node >= 22 and Cloudflare credentials (see [Configuration](#configurati
 
 ```sh
 npx -y decisions-judge-mcp         # latest
-npx -y decisions-judge-mcp@3.0.0   # pinned, for supply-chain reproducibility
+npx -y decisions-judge-mcp@3.1.0   # pinned, for supply-chain reproducibility
 ```
 
 ## Configuration

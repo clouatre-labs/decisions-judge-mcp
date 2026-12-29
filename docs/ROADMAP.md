@@ -49,9 +49,9 @@ grounded in the release history; upcoming direction reflects open issues.
   13 MiB request body) with images sent as documented data URLs (#210); noul
   questions now require `instructions`, with the schema wording matched (#211).
 
-## In flight (v3.0.0, unreleased)
+## v3.0.0
 
-Breaking changes already on `main`, shipping with the next major:
+Breaking changes and related cleanup:
 
 - **MCP prompts removed** — the three prompt templates (`verify-claim`,
   `classify`, `route`) deleted; zero recorded uses across 2,658 logged calls
