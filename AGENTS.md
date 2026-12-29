@@ -17,8 +17,7 @@ npm on Node >= 22 (CI runs Node 26); MCP SDK + zod for schema validation.
 ```
 
 ## Labels and Milestones
-- Canonical labels reuse the Conventional Commits type vocabulary: `feat`, `fix`, `docs`, `chore`, `refactor`, `ci`, `testing`, `perf`, plus domain labels (`dependencies`, `security`); do not apply the GitHub synonyms (`enhancement`, `bug`, `documentation`, `github_actions`)
-- Meta labels are kept: `good first issue`, `help wanted`, `duplicate`, `invalid`, `question`, `wontfix`
+- Label each issue and PR with its Conventional Commits type (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `perf`) plus any domain label
 - Milestones are theme-based with a due date; close a milestone when its last issue closes; carry-over work moves to the current quarter milestone (e.g. `Q4 2026`)
 
 ## Development standards
