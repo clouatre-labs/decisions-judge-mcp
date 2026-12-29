@@ -154,7 +154,7 @@ mcp:
 
 Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, 1-60000 ms; defaults to 60000), `model` (optional override; defaults to `clef` and accepts only `clef`, `clef-2` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-2` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope; when a call omits `model`, the server uses the optional `JUDGE_MODEL` environment variable, falling back to `clef` when unset), and `images` (optional map of asset name → local image file path, see below).
 
-Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
+Clef accepts 1 to 64 questions per request. Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
 
 | Question type | `criteria` | Answer |
 | --- | --- | --- |
