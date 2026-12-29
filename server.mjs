@@ -48,7 +48,7 @@ const inputSchema = z.object({
       "Application state the questions judge, as a JSON object, array, or JSON string.",
     ),
   questions: questionsSchema.describe(
-    'Map of name to question spec, passed as an object (never a serialized JSON string): {name: {type: "noul"|"choice"|"score", instructions: "...", criteria?}}. Example: {is_bug: {type: "noul", instructions: "Is this a defect?"}}. score questions cannot reference images.',
+    'Map of name to question spec, passed as an object (never a serialized JSON string): {name: {type: "noul"|"choice"|"score", instructions: "...", criteria?}}. Example: {is_bug: {type: "noul", instructions: "Is this a defect?"}}. Reference an image as <name>; names are mapped to image positions before dispatch.',
   ),
   timeout_ms: z
     .number()
@@ -66,7 +66,7 @@ const inputSchema = z.object({
     .record(z.string().min(1), z.string().min(1))
     .optional()
     .describe(
-      "Optional map of asset name to local PNG/JPEG/WebP file path (max 4 MiB and 16 megapixels per image); each entry must be referenced as <name> in a noul or choice instruction, and score questions cannot reference images.",
+      "Optional map of asset name to local PNG/JPEG/WebP file path (max 4 MiB and 16 megapixels per image); each entry must be referenced as <name> in a question instruction, and names are mapped to image positions before dispatch.",
     ),
 });
 

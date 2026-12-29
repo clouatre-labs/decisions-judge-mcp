@@ -57,8 +57,11 @@ try {
     fail("questions field description lacks the question spec shape example");
   }
   const imgDesc = String(props.images?.description ?? "");
-  if (!imgDesc.includes("score questions cannot reference images") || !imgDesc.includes("<name>")) {
-    fail("images field description lacks the reference and score-exclusion rules");
+  if (!imgDesc.includes("positions") || !imgDesc.includes("<name>")) {
+    fail("images field description lacks the reference and position rules");
+  }
+  if ((qDesc + imgDesc).includes("cannot reference images")) {
+    fail("field descriptions still exclude score questions from images");
   }
 
   // Act: a noul question whose criteria carries an extra key is rejected by
@@ -111,7 +114,7 @@ try {
   if (!parsed.error.startsWith('images map entry "shot"')) {
     fail(`fallback hint does not name the offending image: ${parsed.error.slice(0, 160)}`);
   }
-  if (!parsed.error.includes("not referenced by any noul or choice question")) {
+  if (!parsed.error.includes("not referenced by any question")) {
     fail(`fallback hint does not state the remedy: ${parsed.error.slice(0, 160)}`);
   }
 

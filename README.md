@@ -154,7 +154,7 @@ mcp:
 
 Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, 1-60000 ms; defaults to 60000), `model` (optional override; defaults to `clef-2` and accepts only `clef`, `clef-2` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-2` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope; when a call omits `model`, the server uses the optional `JUDGE_MODEL` environment variable, falling back to `clef-2` when unset), and `images` (optional map of asset name → local image file path, see below).
 
-Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
+Clef accepts 1 to 64 questions per request. Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
 
 | Question type | `criteria` | Answer |
 | --- | --- | --- |
@@ -164,9 +164,9 @@ Instructions and criteria values accept either plain strings or arbitrary JSON s
 
 Each question must name its `type` explicitly. As a quiet convenience, a missing `type` is inferred from the `criteria` shape (ordered array → `score`, `{true, false}` or `{yes, no}` string map → `noul`, any other object → `choice`), and an explicit `noul` spec with `{yes, no}` criteria is rewritten to `{true, false}` before dispatch; nothing is echoed back to the caller when either rewrite applies.
 
-### Image-backed noul and choice questions (preview)
+### Image-backed questions (preview)
 
-The optional `images` map enables image-backed `noul` and `choice` questions. Each entry maps an asset name to a local PNG, JPEG, or WebP file path; the server reads the file and validates it against Cloudflare's documented Clef limits (PNG/JPEG/WebP, max 4 MiB and 16 megapixels per image for every model; count and total caps are per model — `clef` and `clef-flash` allow at most 4 images and 8 MiB total decoded, `clef-2` allows at most 12 images and 16 MiB total decoded) before sending it as a data URL. The per-image, total-size, and count caps are checked from file stats before any file is read, so an oversized set is rejected locally. Reference an asset as `<name>` in `noul`/`choice` instructions; every image must be referenced by at least one such question, and `score` questions over images are rejected. Preview status: the contract may change; the model accuracy rubric it ships behind is recorded in `docs/audit/2026-11-24-image-rubric-rerun.md`.
+The optional `images` map enables image-backed `noul`, `choice` and `score` questions. Each entry maps an asset name to a local PNG, JPEG, or WebP file path; the server reads the file and validates it against Cloudflare's documented Clef limits (PNG/JPEG/WebP, max 4 MiB and 16 megapixels per image for every model; count and total caps are per model — `clef` and `clef-flash` allow at most 4 images and 8 MiB total decoded, `clef-2` allows at most 12 images and 16 MiB total decoded) before sending it as a data URL. The per-image, total-size, and count caps are checked from file stats before any file is read, so an oversized set is rejected locally. Reference an asset as `<name>` in question instructions; every image must be referenced by at least one question. Clef receives the images as an unnamed array, so before dispatch each matching `<name>` in `instructions` and `criteria` values becomes `<name> (image N)`, N being the image's 1-based position in that array. Preview status: the contract may change; the accuracy evidence is recorded in `docs/audit/2026-12-29-clef-docs-alignment.md`.
 
 ```jsonc
 {

@@ -118,9 +118,17 @@ function isPlainObject(value) {
   return Object.prototype.toString.call(value) === "[object Object]";
 }
 
-function buildClefImages(images) {
-  if (!images || typeof images !== "object") return [];
-  return Object.keys(images).map((name) => `data:${images[name].mime};base64,${images[name].base64}`);
+// Clef receives images as an unnamed array, so each <name> matching an image
+// also states its 1-based position. Returns a copy; only string values change.
+function numberImageRefs(questions, imageNames) {
+  const positions = new Map(imageNames.map((name, i) => [name, i + 1]));
+  const number = (ref, name) =>
+    positions.has(name) ? `${ref} (image ${positions.get(name)})` : ref;
+  return JSON.parse(
+    JSON.stringify(questions, (_key, value) =>
+      typeof value === "string" ? value.replace(/<([^<>"]+)>/g, number) : value,
+    ),
+  );
 }
 
 // Retry-After: integer seconds or HTTP-date, ms clamped to the retry budget,
@@ -141,7 +149,11 @@ function retryAfterMs(value, now = Date.now()) {
 export async function clefJudge({ state, questions, images, model, timeout_ms, signal }) {
   const selected = model ?? process.env.JUDGE_MODEL;
   const { route, selector } = resolveModel(selected);
-  const clefImages = buildClefImages(images);
+  // One name order drives both the images array and the <name> numbering.
+  const imageNames = images && typeof images === "object" ? Object.keys(images) : [];
+  const clefImages = imageNames.map(
+    (name) => `data:${images[name].mime};base64,${images[name].base64}`,
+  );
   const token = process.env.CLOUDFLARE_API_TOKEN;
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 
@@ -156,7 +168,7 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
   const body = JSON.stringify({
     model: selector,
     state,
-    questions,
+    questions: clefImages.length > 0 ? numberImageRefs(questions, imageNames) : questions,
     ...(clefImages.length > 0 ? { images: clefImages } : {}),
   });
   let lastErr = null;
