@@ -228,7 +228,7 @@ The judge runs on Cloudflare's Clef decision model through Workers AI (default `
 
 `clef-2` (added 2026-12-11) uses the same API and price as `clef`, and in a paired live comparison on 2026-12-29 (700 fresh rows each of BoolQ, ARC-Challenge and MNLI) it was more accurate pooled (exact McNemar p = 0.00044) with p95 latency of 578 ms versus 395 ms. It also carries larger image limits than `clef`/`clef-flash` (12 images / 16 MiB total decoded versus 4 / 8 MiB; per-image limits are unchanged).
 
-Prefer `clef-2` or `clef` for large state: `clef-flash` has a 24K-token context. Cloudflare's docs describe oversized state as truncated, but the live API rejected every oversized request observed on 2026-12-29: HTTP 413 on `clef-flash`, HTTP 422 on `clef` and `clef-2`.
+Prefer `clef-2` or `clef` for large state: `clef-flash` is documented at 24,576 tokens. On 2026-12-29 the live API accepted more than that, but refused prose state above roughly 200,000 characters with HTTP 413. Cloudflare's docs describe oversized state as truncated; no truncation was observed that day, and requests that did not fit failed with HTTP 413 or 422. Details are in `docs/audit/2026-12-29-clef-docs-alignment.md`.
 
 The provider requires the two Cloudflare variables above; error strings are scrubbed of the token and account id before reaching the caller.
 
