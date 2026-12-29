@@ -49,25 +49,15 @@ export const DEFAULT_IMAGE_LIMITS = {
   maxTotalDecodedBytes: 8 * 1024 * 1024,
 };
 
-// Cross-checks between the top-level images map and the questions that may
-// reference it: each image must be referenced by at least one noul/choice
-// question as <name> in instructions, and score questions over images are
-// rejected outright.
+// Cross-check between the top-level images map and the questions that may
+// reference it: each image must be referenced by at least one question of any
+// type as <name> in instructions.
 export function validateImages(questions, images) {
   const imageNames = images && typeof images === "object" ? Object.keys(images) : [];
   if (imageNames.length === 0) return;
-  const specs = Object.values(questions ?? {});
-  for (const spec of specs) {
-    if (spec?.type === "score") {
-      throw new Error(
-        "score questions are not supported with images; only noul and choice questions may reference the images map",
-      );
-    }
-  }
   const referenced = new Set();
-  for (const spec of specs) {
-    if (spec?.type !== "noul" && spec?.type !== "choice") continue;
-    if (typeof spec.instructions !== "string") continue;
+  for (const spec of Object.values(questions ?? {})) {
+    if (typeof spec?.instructions !== "string") continue;
     for (const match of spec.instructions.matchAll(/<([^<>"]+)>/g)) {
       referenced.add(match[1]);
     }
@@ -75,7 +65,7 @@ export function validateImages(questions, images) {
   for (const name of imageNames) {
     if (!referenced.has(name)) {
       throw new Error(
-        `images map entry "${name}" is not referenced by any noul or choice question as <name>; images are accepted only when referenced`,
+        `images map entry "${name}" is not referenced by any question as <name>; images are accepted only when referenced`,
       );
     }
   }
