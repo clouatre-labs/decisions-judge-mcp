@@ -599,6 +599,71 @@ async function runOfflineClefTests() {
       ok("clef images forwarded as data-URL strings");
     }
 
+    // Each <name> matching an image also states its 1-based position in the
+    // images array, whatever order the questions use.
+    {
+      let lastBody = null;
+      globalThis.fetch = async (_url, init) => {
+        lastBody = JSON.parse(init?.body ?? "{}");
+        return fakeResponse({ body: CLEF_BODY });
+      };
+      const images = {
+        alpha: { mime: "image/png", base64: "QQ==" },
+        bravo: { mime: "image/png", base64: "Qg==" },
+      };
+      await clefJudge({
+        ...judgeArgs,
+        questions: {
+          second: { type: "noul", instructions: "Is <bravo> red?" },
+          first: { type: "noul", instructions: "Is <alpha> red?" },
+        },
+        images,
+      });
+      if (
+        lastBody.questions.second.instructions !== "Is <bravo> (image 2) red?" ||
+        lastBody.questions.first.instructions !== "Is <alpha> (image 1) red?" ||
+        JSON.stringify(lastBody.images) !==
+          JSON.stringify(["data:image/png;base64,QQ==", "data:image/png;base64,Qg=="])
+      ) {
+        fail(`clef image positions: unexpected body ${JSON.stringify(lastBody)}`);
+      }
+      ok("clef image names numbered by images array position");
+
+      // Nested values are rewritten; keys, unknown <text>, state and the
+      // caller's object are not.
+      const state = { note: "<alpha>" };
+      const questions = {
+        "<alpha>": {
+          type: "choice",
+          instructions: { ask: "Color of <alpha>?", notes: ["not <zulu> or <br>"] },
+          criteria: { "<bravo>": "same as <bravo>", none: null },
+        },
+        rate: { type: "score", instructions: "Rate <alpha>", criteria: ["<bravo> blank", "full"] },
+      };
+      const original = JSON.stringify(questions);
+      await clefJudge({ state, questions, images });
+      const want = {
+        "<alpha>": {
+          type: "choice",
+          instructions: { ask: "Color of <alpha> (image 1)?", notes: ["not <zulu> or <br>"] },
+          criteria: { "<bravo>": "same as <bravo> (image 2)", none: null },
+        },
+        rate: {
+          type: "score",
+          instructions: "Rate <alpha> (image 1)",
+          criteria: ["<bravo> (image 2) blank", "full"],
+        },
+      };
+      if (
+        JSON.stringify(lastBody.questions) !== JSON.stringify(want) ||
+        JSON.stringify(lastBody.state) !== JSON.stringify(state) ||
+        JSON.stringify(questions) !== original
+      ) {
+        fail(`clef nested image names: unexpected body ${JSON.stringify(lastBody)}`);
+      }
+      ok("clef image numbering reaches nested values only");
+    }
+
     // Per-model image limits: clef-2 allows 12 images / 16 MiB total decoded;
     // clef and clef-flash stay at 4 / 8 MiB. Resolution mirrors clefJudge
     // (request model, else JUDGE_MODEL, else clef); unknown values get the
@@ -808,41 +873,31 @@ async function runCoreTests() {
   if (!wellFormed.success) fail(`well-formed specs rejected: ${JSON.stringify(wellFormed.error.issues)}`);
   ok("questionsSchema per-type checks: instructions/criteria/option-arity rejections, well-formed triple parses");
 
-  // Edge cases: validateImages rejections -- score over images and an image
-  // no noul/choice question references. Each must throw a clear error before
-  // any request.
+  // validateImages: a score reference alone is enough, and an image no
+  // question of any type references throws before any request.
   {
     const images = { shot: "aGk=" };
-    const cases = [
-      [
-        { rate: { type: "score", instructions: "Rate <shot>", criteria: ["low", "high"] } },
-        /score questions are not supported with images/,
-        "score over images",
-      ],
-      [
-        { is_bug: { type: "noul", instructions: "Is this a defect?" } },
-        /not referenced by any noul or choice question/,
-        "unreferenced image",
-      ],
-    ];
-    for (const [questions, pattern, label] of cases) {
-      let threw;
-      try {
-        validateImages(questions, images);
-      } catch (err) {
-        threw = err;
-      }
-      if (!threw || !pattern.test(threw.message)) {
-        fail(`validateImages ${label}: expected rejection matching ${pattern}, got ${String(threw)}`);
-      }
-    }
-    // And the happy-path cross-check: a noul question referencing the
-    // image is accepted without throwing.
     validateImages(
-      { is_bug: { type: "noul", instructions: "Is there a defect in <shot>?" } },
+      { rate: { type: "score", instructions: "Rate <shot>", criteria: ["low", "high"] } },
       images,
     );
-    ok("validateImages rejects score over images and unreferenced images, accepts referenced noul");
+    let threw;
+    try {
+      validateImages(
+        {
+          is_bug: { type: "noul", instructions: "Is this a defect?" },
+          kind: { type: "choice", instructions: "pick", criteria: { a: "x", b: "y" } },
+          rate: { type: "score", instructions: "rate", criteria: ["low", "high"] },
+        },
+        images,
+      );
+    } catch (err) {
+      threw = err;
+    }
+    if (!threw || !/not referenced by any question/.test(threw.message)) {
+      fail(`validateImages unreferenced image: expected rejection, got ${String(threw)}`);
+    }
+    ok("validateImages accepts a score reference and rejects unreferenced images");
   }
 
   // Edge cases: loadImagesFromPaths rejections -- wrong format, 16 megapixels,
