@@ -1,6 +1,6 @@
 // Clef provider for the judge tool via Cloudflare Workers AI.
 //
-// POST /client/v4/accounts/{id}/ai/run/@cf/cloudflare/clef with a flat body
+// POST /client/v4/accounts/{id}/ai/run/@cf/cloudflare/clef-2 with a flat body
 // {model, state, questions[, images]}; `model` is the required body selector.
 // `images` is an array of data-URL strings, present only when images are
 // supplied. The response is unwrapped from result.{answers, model, usage}.
@@ -22,15 +22,15 @@ const RETRY_LIMIT = 2;
 const BACKOFF_MS = 500;
 const RETRY_AFTER_MAX_MS = 10_000;
 export const DEFAULT_TIMEOUT_MS = 60_000;
-export const DEFAULT_MODEL = "@cf/cloudflare/clef";
+export const DEFAULT_MODEL = "@cf/cloudflare/clef-2";
 
 // Resolve a model override; throws before any request for anything else.
 export function resolveModel(model) {
-  if (model === undefined || model === "clef" || model === "@cf/cloudflare/clef") {
-    return { route: DEFAULT_MODEL, selector: "clef" };
+  if (model === "clef" || model === "@cf/cloudflare/clef") {
+    return { route: "@cf/cloudflare/clef", selector: "clef" };
   }
-  if (model === "clef-2" || model === "@cf/cloudflare/clef-2") {
-    return { route: "@cf/cloudflare/clef-2", selector: "clef-2" };
+  if (model === undefined || model === "clef-2" || model === "@cf/cloudflare/clef-2") {
+    return { route: DEFAULT_MODEL, selector: "clef-2" };
   }
   if (model === "clef-flash" || model === "@cf/cloudflare/clef-flash") {
     return { route: "@cf/cloudflare/clef-flash", selector: "clef-flash" };
@@ -49,7 +49,7 @@ export const IMAGE_LIMITS = {
   "clef-2": { maxImages: 12, maxTotalDecodedBytes: 16 * 1024 * 1024 },
 };
 
-// Model override wins, else JUDGE_MODEL, else clef; unknown values are
+// Model override wins, else JUDGE_MODEL, else clef-2; unknown values are
 // rejected (same error text as resolveModel) before any image check.
 export function imageLimitsFor(model) {
   const { selector } = resolveModel(model ?? process.env.JUDGE_MODEL);

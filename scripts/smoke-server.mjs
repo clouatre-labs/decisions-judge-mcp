@@ -45,7 +45,7 @@ try {
   if (/jev/i.test(desc)) fail("description still names a typesafe model");
   const props = judge.inputSchema?.properties ?? {};
   const modelDesc = String(props.model?.description ?? "");
-  if (!modelDesc.includes("clef-flash") || !modelDesc.includes("default clef")) {
+  if (!modelDesc.includes("clef-flash") || !modelDesc.includes("default clef-2")) {
     fail("model field description does not state the clef model contract");
   }
   if (!String(props.state?.description ?? "").includes("JSON object, array, or JSON string")) {
