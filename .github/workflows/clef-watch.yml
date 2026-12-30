@@ -1,0 +1,57 @@
+name: Clef Watch
+
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  clef-watch:
+    name: Clef Watch
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write # opens the tracking issue
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open an issue when the Clef files changed upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current="$RUNNER_TEMP/clef-upstream.txt"
+          scripts/clef-upstream.sh > "$current"
+
+          rc=0
+          changes="$(diff docs/clef-upstream.txt "$current")" || rc=$?
+          [[ "$rc" -le 1 ]] || exit "$rc"
+          [[ -n "$changes" ]] || exit 0
+
+          # The title carries a hash of the difference, so each one is filed once.
+          title="chore(clef): review upstream Clef changes ($(sha256sum <<< "$changes" | cut -c1-12))"
+          titles="$(gh issue list --state all --label chore --limit 1000 --json title --jq '.[].title')"
+          if grep -qxF "$title" <<< "$titles"; then exit 0; fi
+
+          {
+            echo "Cloudflare changed these Clef files:"
+            echo
+            sed -nE 's|^[<>] [0-9a-f]+ (.+)$|- [\1](https://github.com/cloudflare/cloudflare-docs/commits/production/\1)|p' <<< "$changes" | sort -u
+            cat <<'BODY'
+
+          - [ ] Check live behaviour, once per hosted model: `node scripts/probe-clef.mjs <model>`
+          - [ ] Check the clients: this repository, hwo, furet.sh, furet-site
+          - [ ] Record the reviewed state in a PR: `scripts/clef-upstream.sh > docs/clef-upstream.txt`
+          BODY
+          } > "$RUNNER_TEMP/body.md"
+          gh issue create --title "$title" --label chore --body-file "$RUNNER_TEMP/body.md"
