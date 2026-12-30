@@ -13,6 +13,7 @@ Cloudflare's Clef decision model via Workers AI.
 | `providers/clef.mjs` | The only backend. Runs Cloudflare's Clef decision model (default `@cf/cloudflare/clef-2`, a rolling alias with no version pin; a `clef`, `clef-2` or `clef-flash` `model` override selects the same family) through Cloudflare Workers AI; minimal retry (429/transport only, with quota-code 429s failing fast), fail-fast on auth errors, secret redaction in error strings. |
 | `schema.mjs` | Zod question specs (`noul`/`choice`/`score`) and their caller-visible fix hints, single-sourced here. Shared with aptu.dev via the `decisions-judge-mcp/schema` package subpath. |
 | `scripts/smoke.mjs`, `scripts/smoke-judge.mjs`, `scripts/smoke-server.mjs` | Smoke tests: MCP stdio initialize handshake and server identity, judge contract (offline stubbed fetch, spawned-server env validation), and server (stdio handshake, clef fixtures, schema subpath). |
+| `scripts/clef-upstream.sh`, `.github/workflows/clef-watch.yml` | Weekly watcher: compares the Clef files in `cloudflare/cloudflare-docs` with the last reviewed state in `docs/clef-upstream.txt` and opens one issue when they differ. |
 
 ## Data flow
 

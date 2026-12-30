@@ -1,0 +1,5 @@
+d0809087ff9d1df2a7b2608e8f03c2e85176acd8 src/content/workers-ai-models/clef-2.json
+196002072fc4ece5d7dbf94d66c0d2b788e90cf0 src/content/workers-ai-models/clef-flash.json
+527db4bdb7ad2ae9c2b6513c79ee68496ad9fa58 src/content/workers-ai-models/clef-omni.json
+6865aa9643a7cf79bebcb4681fb0576ca5b2ce96 src/content/workers-ai-models/clef.json
+b8753de751fea38b457b33b1539d0bd015a0b965 src/content/docs/workers-ai/concepts/decision-models.mdx
