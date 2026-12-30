@@ -517,6 +517,25 @@ async function runOfflineClefTests() {
       ok(`clef timeout while reading a ${status} body`);
     }
 
+    // Edge case: a timeout during the retry wait surfaces as the TimeoutError.
+    {
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        throw new Error("transport down");
+      };
+      let caught;
+      try {
+        await clefJudge({ ...judgeArgs, timeout_ms: 50 });
+      } catch (e) {
+        caught = e;
+      }
+      if (caught?.name !== "TimeoutError" || calls !== 1) {
+        fail(`clef retry wait timeout: expected single-call TimeoutError, got ${String(caught)} calls=${calls}`);
+      }
+      ok("clef timeout during the retry wait");
+    }
+
     // Edge case: a non-JSON 200 body still reports the unexpected envelope.
     {
       globalThis.fetch = async () => ({
