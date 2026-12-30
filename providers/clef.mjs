@@ -198,12 +198,13 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
     }
     if (res.status === 429 && attempt < RETRY_LIMIT) {
       // Quota codes (3036/4006) fail fast with no backoff; any other 429
-      // keeps the Retry-After/backoff path. The body is consumed in every
-      // branch to keep connection hygiene.
+      // keeps the Retry-After/backoff path. The body is consumed to keep
+      // connection hygiene, unless an abort interrupts the read.
       let parsed429 = null;
       try {
         parsed429 = await res.json();
-      } catch {
+      } catch (err) {
+        if (sig.aborted) throw err;
         try {
           await res.arrayBuffer();
         } catch {
@@ -220,7 +221,8 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
     let parsed = null;
     try {
       parsed = await res.json();
-    } catch {
+    } catch (err) {
+      if (sig.aborted) throw err;
       parsed = null;
     }
     if (!res.ok) {
