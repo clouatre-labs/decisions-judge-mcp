@@ -1,5 +1,10 @@
+328dfaca68f1b915cb71bc1014b88bebf2f21a57 src/content/changelog/agents/2026-12-09-createai-clef-decisions.mdx
+8a787921dc0357833757744252cfd188a91065df src/content/changelog/workers-ai/2026-10-01-clef-workers-ai.mdx
+99bc11cf8dcb6d4119879419db8ceec99c263fc5 src/content/changelog/workers-ai/2026-10-09-clef-omni-workers-ai.mdx
+4b64811b8428c31a77cc5485dd68080e4f1c56a1 src/content/changelog/workers-ai/2026-12-11-clef-2-workers-ai.mdx
+b8753de751fea38b457b33b1539d0bd015a0b965 src/content/docs/workers-ai/concepts/decision-models.mdx
+7ebdc8b9cb79f99b6747193cae05bb7367c7f863 src/content/partials/workers-ai/clef-media-input-pricing.mdx
 d0809087ff9d1df2a7b2608e8f03c2e85176acd8 src/content/workers-ai-models/clef-2.json
 196002072fc4ece5d7dbf94d66c0d2b788e90cf0 src/content/workers-ai-models/clef-flash.json
 527db4bdb7ad2ae9c2b6513c79ee68496ad9fa58 src/content/workers-ai-models/clef-omni.json
 6865aa9643a7cf79bebcb4681fb0576ca5b2ce96 src/content/workers-ai-models/clef.json
-b8753de751fea38b457b33b1539d0bd015a0b965 src/content/docs/workers-ai/concepts/decision-models.mdx

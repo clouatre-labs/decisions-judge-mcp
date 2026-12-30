@@ -50,7 +50,7 @@ jobs:
             cat <<'BODY'
 
           - [ ] Check live behaviour, once per hosted model: `node scripts/probe-clef.mjs <model>`
-          - [ ] Check the clients: this repository, hwo, furet.sh, furet-site
+          - [ ] Check every client: search our organizations for `@cf/cloudflare/clef`
           - [ ] Record the reviewed state in a PR: `scripts/clef-upstream.sh > docs/clef-upstream.txt`
           BODY
           } > "$RUNNER_TEMP/body.md"
