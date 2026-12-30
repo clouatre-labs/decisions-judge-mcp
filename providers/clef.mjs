@@ -22,7 +22,7 @@ export const DEFAULT_MODEL = "@cf/cloudflare/clef-2";
 
 // Resolve a model override. The name becomes a URL path segment, so only
 // clef[a-z0-9-]* passes; Cloudflare knows which of those exist. maxImages is
-// this server's accuracy limit: Clef accepts more images than it reads reliably.
+// this server's accuracy limit: answers get less reliable with many images.
 export function resolveModel(model = DEFAULT_MODEL) {
   const selector = /^(?:@cf\/cloudflare\/)?(clef[a-z0-9-]*)$/.exec(model)?.[1];
   if (!selector) {

@@ -70,7 +70,7 @@ function sniffMime(buf) {
 
 // Read each image file and return {name -> {mime, base64}} for the request.
 // Clef checks bytes, pixels and content; the count is checked here, before any
-// read, because Clef accepts more images than it reads reliably.
+// read, because answers get less reliable with many images.
 export function loadImagesFromPaths(images, maxImages) {
   const entries = Object.entries(images ?? {});
   if (entries.length > maxImages) {
