@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
-import { dispatchClef, imageLimitsFor } from "./providers/clef.mjs";
+import { dispatchClef, resolveModel } from "./providers/clef.mjs";
 import { questionsSchema } from "./schema.mjs";
 import {
   fallbackEnvelope,
@@ -39,8 +39,6 @@ if (!/^[a-f0-9]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID ?? "")) {
 }
 
 // Question specs live in schema.mjs so aptu.dev imports the same definitions.
-const modelDescription = "Optional model override: clef, clef-2 or clef-flash; default clef-2, or the JUDGE_MODEL environment variable when set.";
-
 const inputSchema = z.object({
   state: z
     .union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string()])
@@ -48,7 +46,7 @@ const inputSchema = z.object({
       "Application state the questions judge, as a JSON object, array, or JSON string.",
     ),
   questions: questionsSchema.describe(
-    'Map of name to question spec, passed as an object (never a serialized JSON string): {name: {type: "noul"|"choice"|"score", instructions: "...", criteria?}}. Example: {is_bug: {type: "noul", instructions: "Is this a defect?"}}. Reference an image as <name>; names are mapped to image positions before dispatch.',
+    'Map of name to question spec, passed as an object, never a JSON string. Example: {is_bug: {type: "noul", instructions: "Is this a defect?"}}.',
   ),
   timeout_ms: z
     .number()
@@ -61,12 +59,14 @@ const inputSchema = z.object({
     .string()
     .min(1)
     .optional()
-    .describe(modelDescription),
+    .describe(
+      "Optional Clef model name, such as clef-2. Defaults to the server's JUDGE_MODEL, else clef-2.",
+    ),
   images: z
     .record(z.string().min(1), z.string().min(1))
     .optional()
     .describe(
-      "Optional map of asset name to local PNG/JPEG/WebP file path (max 4 MiB and 16 megapixels per image); each entry must be referenced as <name> in a question instruction, and names are mapped to image positions before dispatch.",
+      "Optional map of name to local PNG, JPEG or WebP file path. Reference every image as <name> in question instructions. At most 12 images for clef-2, 4 for other models. When each image needs its own answer, send one image per request.",
     ),
 });
 
@@ -154,10 +154,8 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
     cleanState = stripProtoKeys(state);
     cleanQuestions = stripProtoKeys(questions);
     cleanImages = stripProtoKeys(images);
-    // Image limits follow the resolved model (request override, else
-    // JUDGE_MODEL, else clef-2); an unknown model is rejected here, before any
-    // image check, with the same error text as the provider resolver.
-    const imageLimits = imageLimitsFor(model);
+    // A bad model name is rejected here, before any image check.
+    const { maxImages } = resolveModel(model ?? process.env.JUDGE_MODEL);
     // UTF-8 bytes (Buffer.byteLength), not UTF-16 code units, so non-ASCII
     // payloads cannot slip past the cap.
     const serialized = JSON.stringify({ state: cleanState, questions: cleanQuestions });
@@ -165,7 +163,7 @@ async function judgeHandler({ state, questions, images, timeout_ms, model }, ctx
       throw new Error("payload exceeds 256 KiB limit");
     }
     validateImages(cleanQuestions, cleanImages);
-    encodedImages = loadImagesFromPaths(cleanImages, imageLimits);
+    encodedImages = loadImagesFromPaths(cleanImages, maxImages);
   } catch (err) {
     validationError = err && err.message ? err.message : "request validation failed";
   }
@@ -197,7 +195,7 @@ function buildServer() {
     "judge",
     {
       description:
-        "Ask the configured decision model typed questions (noul yes/no, choice, score) about JSON application state in one request. Returns {answers, model, usage} or {fallback: true, error} and never blocks; pass state as an object, array, or JSON string.",
+        "Ask the configured decision model typed questions (noul yes/no, choice, score) about JSON application state in one request. Returns {answers, model, usage} or {fallback: true, error} and never blocks.",
       inputSchema,
       outputSchema,
       annotations: {

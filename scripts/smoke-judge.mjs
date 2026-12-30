@@ -3,7 +3,7 @@
 // env validation, and an MCP stdio handshake for the default provider path.
 // Exits 0 on success, non-zero on any failure or timeout. Requires no real
 // credentials.
-import { readFileSync, writeFileSync, mkdtempSync, statSync, truncateSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -14,7 +14,6 @@ import {
   DEFAULT_TIMEOUT_MS,
   clefJudge,
   dispatchClef,
-  imageLimitsFor,
   resolveModel,
 } from "../providers/clef.mjs";
 import {
@@ -178,45 +177,44 @@ async function runOfflineClefTests() {
         ok("null criteria dropped before dispatch (no criteria key in body)");
       }
 
-      // Only the Clef family is accepted; every accepted input resolves to a
-      // route plus the required body selector.
+      // Any Clef model name resolves to a route, the required body selector and
+      // this server's image count limit.
       if (DEFAULT_MODEL !== "@cf/cloudflare/clef-2") {
         fail(`clef model pin: DEFAULT_MODEL ${DEFAULT_MODEL}`);
       }
       const resolveCases = [
-        [undefined, "@cf/cloudflare/clef-2", "clef-2"],
-        ["clef", "@cf/cloudflare/clef", "clef"],
-        ["@cf/cloudflare/clef", "@cf/cloudflare/clef", "clef"],
-        ["clef-2", "@cf/cloudflare/clef-2", "clef-2"],
-        ["@cf/cloudflare/clef-2", "@cf/cloudflare/clef-2", "clef-2"],
-        ["clef-flash", "@cf/cloudflare/clef-flash", "clef-flash"],
-        ["@cf/cloudflare/clef-flash", "@cf/cloudflare/clef-flash", "clef-flash"],
+        [undefined, "clef-2", 12],
+        ["clef-2", "clef-2", 12],
+        ["@cf/cloudflare/clef-2", "clef-2", 12],
+        ["clef", "clef", 4],
+        ["clef-omni", "clef-omni", 4],
+        ["@cf/cloudflare/clef-unlisted-9", "clef-unlisted-9", 4],
       ];
-      for (const [input, wantRoute, wantSelector] of resolveCases) {
+      for (const [input, selector, maxImages] of resolveCases) {
         const got = resolveModel(input);
-        if (got.route !== wantRoute || got.selector !== wantSelector) {
-          fail(`clef model pin: resolveModel(${input}) = ${JSON.stringify(got)}, want ${wantRoute}/${wantSelector}`);
+        if (got.route !== `@cf/cloudflare/${selector}` || got.selector !== selector || got.maxImages !== maxImages) {
+          fail(`clef model names: resolveModel(${input}) = ${JSON.stringify(got)}, want ${selector}/${maxImages}`);
         }
       }
-      ok("clef model pin (clef, clef-2, clef-flash)");
+      ok("clef model names (any clef name, 12 images for clef-2, 4 for others)");
 
-      // Happy path: a clef-flash override routes to @cf/cloudflare/clef-flash
-      // and carries model clef-flash in the body.
+      // Happy path: a clef-omni override routes to @cf/cloudflare/clef-omni
+      // and carries model clef-omni in the body.
       globalThis.fetch = async (url, init) => {
         calls++;
         lastUrl = String(url);
         lastBody = JSON.parse(init?.body ?? "{}");
-        return fakeResponse({ body: { ...CLEF_BODY, result: { ...CLEF_BODY.result, model: "clef-flash" } } });
+        return fakeResponse({ body: { ...CLEF_BODY, result: { ...CLEF_BODY.result, model: "clef-omni" } } });
       };
-      const flash = await clefJudge({ ...judgeArgs, model: "clef-flash" });
+      const omni = await clefJudge({ ...judgeArgs, model: "clef-omni" });
       if (
-        flash.model !== "clef-flash" ||
-        !lastUrl.endsWith("/ai/run/@cf/cloudflare/clef-flash") ||
-        lastBody.model !== "clef-flash"
+        omni.model !== "clef-omni" ||
+        !lastUrl.endsWith("/ai/run/@cf/cloudflare/clef-omni") ||
+        lastBody.model !== "clef-omni"
       ) {
-        fail(`clef selector: unexpected clef-flash result ${JSON.stringify(flash)} url=${lastUrl}`);
+        fail(`clef selector: unexpected clef-omni result ${JSON.stringify(omni)} url=${lastUrl}`);
       }
-      ok("clef selector (clef, clef-2, clef-flash only)");
+      ok("clef selector (clef-omni in URL and body)");
 
       // JUDGE_MODEL env default: an omitted model uses the env value; an
       // explicit request model still wins.
@@ -243,7 +241,7 @@ async function runOfflineClefTests() {
         } catch (err) {
           envModelError = err;
         }
-        if (!envModelError || !/must be "clef", "clef-2" or "clef-flash"/.test(envModelError.message)) {
+        if (!envModelError || !/must be a Clef model name/.test(envModelError.message)) {
           fail(`JUDGE_MODEL invalid: expected rejection, got ${envModelError?.message}`);
         }
       } finally {
@@ -251,33 +249,26 @@ async function runOfflineClefTests() {
       }
       ok("JUDGE_MODEL env default (omitted model, override wins, invalid rejected)");
 
-      // Edge case: a non-Clef override is rejected before any request, both
-      // from the resolver and from clefJudge, and no fetch is issued.
-      let resolverError;
-      try {
-        resolveModel("some/other-model");
-      } catch (err) {
-        resolverError = err;
-      }
-      if (!resolverError || !/must be "clef", "clef-2" or "clef-flash"/.test(resolverError.message)) {
-        fail(`clef non-Clef override: resolver did not reject, got ${resolverError?.message}`);
-      }
-      let nonClefCalls = 0;
+      // Edge case: any other name is rejected before a request; the name
+      // becomes a URL path segment.
+      let badNameCalls = 0;
       globalThis.fetch = async () => {
-        nonClefCalls++;
+        badNameCalls++;
         return fakeResponse({ body: CLEF_BODY });
       };
-      let judgeError;
-      try {
-        await clefJudge({ ...judgeArgs, model: "some/other-model" });
-      } catch (err) {
-        judgeError = err;
+      for (const model of ["some/other-model", "clef/../clef-2", "clef..", "Clef-2", "clef-2\n", ""]) {
+        let badNameError;
+        try {
+          await clefJudge({ ...judgeArgs, model });
+        } catch (err) {
+          badNameError = err;
+        }
+        if (!/must be a Clef model name/.test(badNameError?.message)) {
+          fail(`clef bad model name ${JSON.stringify(model)}: expected rejection, got ${badNameError?.message}`);
+        }
       }
-      if (!judgeError || judgeError.message !== resolverError.message) {
-        fail(`clef non-Clef override: unexpected rejection ${judgeError?.message}`);
-      }
-      if (nonClefCalls !== 0) fail(`clef non-Clef override: expected 0 fetch calls, got ${nonClefCalls}`);
-      ok("clef non-Clef override rejected before request");
+      if (badNameCalls !== 0) fail(`clef bad model name: expected 0 fetch calls, got ${badNameCalls}`);
+      ok("clef bad model names rejected before request");
     }
 
     // Happy path: only 429 and transport errors are retried; 4xx fail fast.
@@ -398,6 +389,23 @@ async function runOfflineClefTests() {
       }
       ok(`clef malformed error envelope (${caught.message})`);
     }
+    // Edge case: Cloudflare's unknown-model error (code 7000) does not say
+    // which model, so the message names it; other codes keep their message.
+    for (const [code, want] of [
+      [7000, 'No route for that URI: model "clef-3"'],
+      [7003, "No route for that URI"],
+    ]) {
+      globalThis.fetch = async () =>
+        fakeResponse({ status: 400, body: { success: false, errors: [{ code, message: "No route for that URI" }] } });
+      let caught;
+      try {
+        await clefJudge({ ...judgeArgs, model: "clef-3" });
+      } catch (e) {
+        caught = e;
+      }
+      if (caught?.message !== want) fail(`clef error code ${code}: expected ${want}, got ${String(caught)}`);
+    }
+    ok("clef unknown model named in the error");
     // Edge case: a success envelope without success:true or with non-object
     // answers is rejected instead of mapped to a result.
     {
@@ -737,54 +745,6 @@ async function runOfflineClefTests() {
       ok("clef image numbering reaches nested values only");
     }
 
-    // Per-model image limits: clef-2 allows 12 images / 16 MiB total decoded;
-    // clef and clef-flash stay at 4 / 8 MiB. Resolution mirrors clefJudge
-    // (request model, else JUDGE_MODEL, else clef-2); unknown values get the
-    // same error text as resolveModel.
-    {
-      const CLEF_LIMITS = { maxImages: 4, maxTotalDecodedBytes: 8 * 1024 * 1024 };
-      const CLEF2_LIMITS = { maxImages: 12, maxTotalDecodedBytes: 16 * 1024 * 1024 };
-      const limitsEq = (a, b) =>
-        a.maxImages === b.maxImages && a.maxTotalDecodedBytes === b.maxTotalDecodedBytes;
-      if (!limitsEq(imageLimitsFor("clef"), CLEF_LIMITS)) {
-        fail(`imageLimitsFor clef: ${JSON.stringify(imageLimitsFor("clef"))}`);
-      }
-      if (!limitsEq(imageLimitsFor("clef-flash"), CLEF_LIMITS)) {
-        fail(`imageLimitsFor clef-flash: ${JSON.stringify(imageLimitsFor("clef-flash"))}`);
-      }
-      if (!limitsEq(imageLimitsFor("clef-2"), CLEF2_LIMITS)) {
-        fail(`imageLimitsFor clef-2: ${JSON.stringify(imageLimitsFor("clef-2"))}`);
-      }
-      process.env.JUDGE_MODEL = "clef-2";
-      if (!limitsEq(imageLimitsFor(undefined), CLEF2_LIMITS)) {
-        fail(`imageLimitsFor JUDGE_MODEL=clef-2: ${JSON.stringify(imageLimitsFor(undefined))}`);
-      }
-      process.env.JUDGE_MODEL = "clef";
-      if (!limitsEq(imageLimitsFor(undefined), CLEF_LIMITS)) {
-        fail(`imageLimitsFor JUDGE_MODEL=clef: ${JSON.stringify(imageLimitsFor(undefined))}`);
-      }
-      delete process.env.JUDGE_MODEL;
-      if (!limitsEq(imageLimitsFor(undefined), CLEF2_LIMITS)) {
-        fail(`imageLimitsFor unset env: ${JSON.stringify(imageLimitsFor(undefined))}`);
-      }
-      let limitsError;
-      let resolverError;
-      try {
-        imageLimitsFor("jev-latest");
-      } catch (err) {
-        limitsError = err;
-      }
-      try {
-        resolveModel("jev-latest");
-      } catch (err) {
-        resolverError = err;
-      }
-      if (!limitsError || limitsError.message !== resolverError?.message) {
-        fail(`imageLimitsFor unknown model: expected resolver error text, got ${limitsError?.message}`);
-      }
-      ok("imageLimitsFor per-model limits (clef-2 12/16MiB, clef/clef-flash 4/8MiB, env default, unknown rejected)");
-    }
-
     // Happy path: dispatchClef wires ctx.mcpReq.signal (SDK v2) into the
     // provider -- aborting the MCP request cancels the hung fetch promptly
     // (<=100ms), issues exactly one call, and returns the fallback envelope
@@ -973,62 +933,55 @@ async function runCoreTests() {
     ok("validateImages accepts a score reference and rejects unreferenced images");
   }
 
-  // Edge cases: loadImagesFromPaths rejections -- wrong format, 16 megapixels,
-  // 4 MiB per image, 8 MiB total (checked from stats before any read), the
-  // 4-image cap, missing file, and an invalid asset key; plus happy paths for
-  // PNG and WebP returning {mime, base64}.
+  // loadImagesFromPaths: only the count, the asset key, the file kind and the
+  // leading bytes are checked here; Clef checks the rest.
   {
     const dir = mkdtempSync(join(tmpdir(), "judge-smoke-"));
-    const goodPath = join(dir, "good.png");
-    writeFileSync(goodPath, encodeSolidPng(256, 256, [0, 0, 255]));
-    const textPath = join(dir, "text.png");
-    writeFileSync(textPath, "not an image");
-    // Minimal header-only PNG with 20000x1000 (20M pixels > 16 MP cap).
-    const oversizeDimsPath = join(dir, "huge-dims.png");
-    const ihdrOnly = Buffer.concat([
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      pngChunk("IHDR", (() => {
-        const b = Buffer.alloc(13);
-        b.writeUInt32BE(20000, 0);
-        b.writeUInt32BE(1000, 4);
-        b[8] = 8;
-        b[9] = 2;
-        return b;
-      })()),
-    ]);
-    writeFileSync(oversizeDimsPath, ihdrOnly);
-    // Sparse files for byte-size caps: contents never read for these cases.
-    const fourMiBPath = join(dir, "four-mib.png");
-    writeFileSync(fourMiBPath, "x");
-    truncateSync(fourMiBPath, 4 * 1024 * 1024 + 1);
-    const total = [];
-    for (let i = 0; i < 3; i++) {
-      const p = join(dir, `chunk-${i}.png`);
-      writeFileSync(p, "x");
-      truncateSync(p, 3 * 1024 * 1024);
-      total.push(p);
-    }
-    const cases = [
-      [{ shot: textPath }, /not a PNG, JPEG, or WebP/, "wrong format"],
-      [{ shot: oversizeDimsPath }, /at most 16 megapixels/, "over 16 megapixels"],
-      [{ shot: fourMiBPath }, /4 MiB per-image limit/, "over 4 MiB per image"],
-      [
-        Object.fromEntries(total.map((p, i) => [`img${i}`, p])),
-        /8 MiB total limit/,
-        "over 8 MiB total",
-      ],
-      [
-        { a: "/none/a", b: "/none/b", c: "/none/c", d: "/none/d", e: "/none/e" },
-        /at most 4 images/,
-        "5-image cap",
-      ],
-      [{ shot: join(dir, "missing.png") }, /not readable/, "missing file"],
-      [{ "bad key!": goodPath }, /outside \[A-Za-z0-9_-\]/, "invalid asset key"],
+    const fixture = (name, content) => {
+      const path = join(dir, name);
+      writeFileSync(path, content);
+      return path;
+    };
+    const png = encodeSolidPng(1, 1, [0, 128, 0]);
+    const pngPath = fixture("good.png", png);
+
+    // Happy path: each format is recognized by its leading bytes.
+    const formats = [
+      ["image/png", png],
+      ["image/jpeg", Buffer.from([0xff, 0xd8, 0xff, 0xe0])],
+      ["image/webp", Buffer.from("RIFF\x04\0\0\0WEBP", "latin1")],
     ];
-    for (const [images, pattern, label] of cases) {
+    for (const [mime, content] of formats) {
+      const { shot } = loadImagesFromPaths({ shot: fixture("format.bin", content) }, 4);
+      if (shot?.mime !== mime || shot.base64 !== content.toString("base64")) {
+        fail(`loadImagesFromPaths ${mime}: unexpected ${JSON.stringify(shot)}`);
+      }
+    }
+    ok("loadImagesFromPaths loads PNG, JPEG and WebP as {mime, base64}");
+
+    // Happy path: exactly 12 images load at the clef-2 limit.
+    const imageSet = (count, path) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`img${i}`, path]));
+    const twelve = loadImagesFromPaths(imageSet(12, pngPath), resolveModel("clef-2").maxImages);
+    if (Object.keys(twelve).length !== 12) {
+      fail(`loadImagesFromPaths: expected 12 entries, got ${Object.keys(twelve).length}`);
+    }
+
+    // Edge cases: the over-count sets use missing paths, so their message also
+    // proves that the count is checked before any file is read.
+    const cases = [
+      [imageSet(13, "/none"), "clef-2", /at most 12 images/, "13th image for clef-2"],
+      [imageSet(5, "/none"), "clef-omni", /at most 4 images/, "5th image for another model"],
+      [{ shot: fixture("text.png", "not an image") }, "clef-2", /not a PNG, JPEG, or WebP/, "wrong format"],
+      [{ shot: dir }, "clef-2", /not readable/, "directory"],
+      [{ shot: "/dev/null" }, "clef-2", /not readable/, "device"],
+      [{ shot: join(dir, "missing.png") }, "clef-2", /not readable/, "missing file"],
+      [{ "bad key!": pngPath }, "clef-2", /outside \[A-Za-z0-9_-\]/, "invalid asset key"],
+    ];
+    for (const [images, model, pattern, label] of cases) {
       let threw;
       try {
-        loadImagesFromPaths(images);
+        loadImagesFromPaths(images, resolveModel(model).maxImages);
       } catch (err) {
         threw = err;
       }
@@ -1036,83 +989,7 @@ async function runCoreTests() {
         fail(`loadImagesFromPaths ${label}: expected rejection matching ${pattern}, got ${String(threw)}`);
       }
     }
-    ok("loadImagesFromPaths rejects oversized/capped/malformed images");
-    // Byte-size caps are enforced before any read: the total-limit case must
-    // never have attempted a readFileSync (verified by the error message
-    // above), and the missing-file case errors at stat time.
-    for (const p of total) {
-      if (!statSync(p).isFile()) fail("loadImagesFromPaths total case: fixture missing");
-    }
-
-    // Happy paths: PNG and a minimal VP8L WebP both load and encode.
-    const loaded = loadImagesFromPaths({ shot: goodPath });
-    if (
-      loaded.shot?.mime !== "image/png" ||
-      loaded.shot.base64 !== encodeSolidPng(256, 256, [0, 0, 255]).toString("base64")
-    ) {
-      fail("loadImagesFromPaths happy path: {mime, base64} mismatch");
-    }
-    // Minimal VP8L lossless WebP: RIFF/WEBP container, VP8L chunk, packed
-    // width-1=63 / height-1=63 at offset 21 -> 64x64.
-    const bits = Buffer.alloc(4);
-    const w1 = 63;
-    const h1 = 63;
-    bits.writeUInt32LE(w1 | (h1 << 14));
-    const vp8lPayload = Buffer.concat([Buffer.from([0x2f]), bits]);
-    const webp = Buffer.concat([
-      Buffer.from("RIFF", "ascii"),
-      (() => { const b = Buffer.alloc(4); b.writeUInt32LE(12 + 8 + vp8lPayload.length); return b; })(),
-      Buffer.from("WEBPVP8L", "ascii"),
-      (() => { const b = Buffer.alloc(4); b.writeUInt32LE(vp8lPayload.length); return b; })(),
-      vp8lPayload,
-    ]);
-    const webpPath = join(dir, "tiny.webp");
-    writeFileSync(webpPath, webp);
-    const loadedWebp = loadImagesFromPaths({ shot: webpPath });
-    if (loadedWebp.shot?.mime !== "image/webp" || loadedWebp.shot.base64 !== webp.toString("base64")) {
-      fail("loadImagesFromPaths webp: unexpected {mime, base64}");
-    }
-    ok("loadImagesFromPaths loads PNG and WebP as {mime, base64}");
-
-    // Clef-2 image limits (issue #230): exactly 12 images is accepted with the
-    // clef-2 limits; 13 is rejected with the active limit named in the error.
-    // Per-image limits are unchanged, so 1x1 PNGs stay well under 4 MiB.
-    const clef2Limits = { maxImages: 12, maxTotalDecodedBytes: 16 * 1024 * 1024 };
-    const tinyPng = encodeSolidPng(1, 1, [0, 128, 0]);
-    const twelve = {};
-    const thirteen = {};
-    for (let i = 0; i < 13; i++) {
-      const path = join(dir, `tiny-${i}.png`);
-      writeFileSync(path, tinyPng);
-      if (i < 12) twelve[`img${i}`] = path;
-      thirteen[`img${i}`] = path;
-    }
-    const loadedTwelve = loadImagesFromPaths(twelve, clef2Limits);
-    if (Object.keys(loadedTwelve).length !== 12) {
-      fail(`loadImagesFromPaths clef-2 happy path: expected 12 entries, got ${Object.keys(loadedTwelve).length}`);
-    }
-    let thirteenError;
-    try {
-      loadImagesFromPaths(thirteen, clef2Limits);
-    } catch (err) {
-      thirteenError = err;
-    }
-    if (!thirteenError || !/at most 12 images/.test(thirteenError.message)) {
-      fail(`loadImagesFromPaths clef-2 over-limit: expected 12-image rejection, got ${String(thirteenError)}`);
-    }
-    ok("loadImagesFromPaths clef-2 limits (12 accepted, 13 rejected naming the limit)");
-    // Regression: clef (default limits) still rejects a 5th image.
-    const five = Object.fromEntries(thirteen ? Object.entries(thirteen).slice(0, 5) : []);
-    let fiveError;
-    try {
-      loadImagesFromPaths(five);
-    } catch (err) {
-      fiveError = err;
-    }
-    if (!fiveError || !/at most 4 images/.test(fiveError.message)) {
-      fail(`loadImagesFromPaths clef regression: expected 4-image rejection, got ${String(fiveError)}`);
-    }
-    ok("loadImagesFromPaths clef limits unchanged (5th image rejected naming the limit)");
+    ok("loadImagesFromPaths accepts 12 images, rejects over-count sets and bad files");
   }
 }
 

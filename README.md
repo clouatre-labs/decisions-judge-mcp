@@ -119,7 +119,7 @@ npx -y decisions-judge-mcp@3.1.2   # pinned, for supply-chain reproducibility
 
 - **`CLOUDFLARE_API_TOKEN`** (required): a Cloudflare token with `Account -> Workers AI -> Edit` permission. Retry on rate limits (429) and transport errors is built in (2 retries; the 429 `Retry-After` header is honored when present, with 500ms linear backoff otherwise); auth (401/403) fails fast.
 - **`CLOUDFLARE_ACCOUNT_ID`** (required): the 32-character hex Cloudflare account id.
-- **`JUDGE_MODEL`** (optional): the model used when a call omits `model`: `clef`, `clef-2` or `clef-flash`. Defaults to `clef-2`.
+- **`JUDGE_MODEL`** (optional): the Clef model used when a call omits `model`. Defaults to `clef-2`.
 
 Missing or malformed Cloudflare variables fail fast at startup (non-zero exit naming the offending variable).
 
@@ -164,7 +164,7 @@ extensions:
 
 ## Tool reference: `judge`
 
-Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, 1-60000 ms; defaults to 60000), `model` (optional override; defaults to `clef-2` and accepts only `clef`, `clef-2` or `clef-flash` (also as `@cf/cloudflare/clef` / `@cf/cloudflare/clef-2` / `@cf/cloudflare/clef-flash`); any other `model` is rejected before the request with a fallback envelope; when a call omits `model`, the server uses the optional `JUDGE_MODEL` environment variable, falling back to `clef-2` when unset), and `images` (optional map of asset name → local image file path, see below).
+Inputs: `state` (object \| string \| array — the JSON application state to judge), `questions` (map of name → question spec, see below), `timeout_ms` (optional number, 1-60000 ms; defaults to 60000), `model` (optional Clef model name, such as `clef-2`, with or without the `@cf/cloudflare/` prefix; defaults to `JUDGE_MODEL`, else `clef-2`; a name that does not match `clef[a-z0-9-]*` is rejected before the request with a fallback envelope), and `images` (optional map of asset name → local image file path, see below).
 
 Clef accepts 1 to 64 questions per request, and the server rejects a combined `state` and `questions` payload over 256 KiB. Instructions and criteria values accept either plain strings or arbitrary JSON structure (objects/arrays). In-flight requests are cancelled when the client disconnects.
 
@@ -178,7 +178,7 @@ Each question must name its `type` explicitly. As a quiet convenience, a missing
 
 ### Image-backed questions (preview)
 
-The optional `images` map enables image-backed `noul`, `choice` and `score` questions. Each entry maps an asset name to a local PNG, JPEG, or WebP file path; the server reads the file and validates it against Cloudflare's documented Clef limits (PNG/JPEG/WebP, max 4 MiB and 16 megapixels per image for every model; count and total caps are per model — `clef` and `clef-flash` allow at most 4 images and 8 MiB total decoded, `clef-2` allows at most 12 images and 16 MiB total decoded) before sending it as a data URL. The per-image, total-size, and count caps are checked from file stats before any file is read, so an oversized set is rejected locally. Reference an asset as `<name>` in question instructions; every image must be referenced by at least one question. Clef receives the images as an unnamed array, so before dispatch each matching `<name>` in `instructions` and `criteria` values becomes `<name> (image N)`, N being the image's 1-based position in that array. Preview status: the contract may change; the accuracy evidence is recorded in `docs/audit/2026-12-29-clef-docs-alignment.md`.
+The optional `images` map enables image-backed `noul`, `choice` and `score` questions. Each entry maps an asset name to a local PNG, JPEG, or WebP file path; the server reads the file and sends it as a data URL. The server checks the format and the number of images: at most 12 for `clef-2` and 4 for every other model, because Clef accepts more images than it reads reliably. When each image needs its own answer, send one image per request. Clef checks image sizes and content, and its error message comes back in the fallback envelope. Reference an asset as `<name>` in question instructions; every image must be referenced by at least one question. Clef receives the images as an unnamed array, so before dispatch each matching `<name>` in `instructions` and `criteria` values becomes `<name> (image N)`, N being the image's 1-based position in that array. Preview status: the contract may change; the accuracy evidence is recorded in `docs/audit/2026-12-29-clef-docs-alignment.md`.
 
 ```jsonc
 {
@@ -236,9 +236,9 @@ The server exposes a single tool, `judge`; the MCP prompts capability was remove
 
 ## Providers
 
-The judge runs on Cloudflare's Clef decision model through Workers AI (default `@cf/cloudflare/clef-2`, a rolling alias with no version pin; a `clef`, `clef-2` or `clef-flash` `model` override selects the same family, and any other value is rejected before the request with a fallback envelope; set `JUDGE_MODEL` to change one deployment's default without code changes).
+The judge runs on Cloudflare's Clef decision model through Workers AI (default `@cf/cloudflare/clef-2`, a rolling alias with no version pin; a `model` override selects another Clef model; set `JUDGE_MODEL` to change one deployment's default without code changes).
 
-`clef-2` (added 2026-12-11) uses the same API and price as `clef`, and in a paired live comparison on 2026-12-29 (700 fresh rows each of BoolQ, ARC-Challenge and MNLI) it was more accurate pooled (exact McNemar p = 0.00044) with p95 latency of 578 ms versus 395 ms. It also carries larger image limits than `clef`/`clef-flash` (12 images / 16 MiB total decoded versus 4 / 8 MiB; per-image limits are unchanged).
+`clef-2` (added 2026-12-11) uses the same API and price as `clef`, and in a paired live comparison on 2026-12-29 (700 fresh rows each of BoolQ, ARC-Challenge and MNLI) it was more accurate pooled (exact McNemar p = 0.00044) with p95 latency of 578 ms versus 395 ms.
 
 Prefer `clef-2` or `clef` for large state: `clef-flash` is documented at 24,576 tokens. On 2026-12-29 the live API accepted more than that, but refused prose state above roughly 200,000 characters with HTTP 413. Cloudflare's docs describe oversized state as truncated; no truncation was observed that day, and requests that did not fit failed with HTTP 413 or 422. Details are in `docs/audit/2026-12-29-clef-docs-alignment.md`.
 

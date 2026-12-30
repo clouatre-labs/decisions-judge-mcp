@@ -37,18 +37,6 @@ export function fallbackFrom(err, defaultMessage) {
   return fallbackEnvelope(message);
 }
 
-// Image asset limits per Cloudflare's Clef docs: PNG/JPEG/WebP, 4 MiB and
-// 16 megapixels per image, 8 MiB total decoded, max 4 images. Enforced by
-// loadImagesFromPaths before any request. The count and total caps are
-// per-model (see imageLimitsFor in providers/clef.mjs): clef-2 allows 12
-// images and 16 MiB total decoded; these defaults cover clef and clef-flash.
-const IMAGE_MAX_BYTES = 4 * 1024 * 1024;
-const IMAGE_MAX_PIXELS = 16_000_000;
-export const DEFAULT_IMAGE_LIMITS = {
-  maxImages: 4,
-  maxTotalDecodedBytes: 8 * 1024 * 1024,
-};
-
 // Cross-check between the top-level images map and the questions that may
 // reference it: each image must be referenced by at least one question of any
 // type as <name> in instructions.
@@ -71,142 +59,42 @@ export function validateImages(questions, images) {
   }
 }
 
-// PNG: 8-byte magic, IHDR width/height as UInt32BE at offsets 16/20.
-function pngDimensions(buf) {
-  if (
-    buf.length < 24 ||
-    !buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ||
-    buf.subarray(12, 16).toString("ascii") !== "IHDR"
-  ) {
-    return null;
-  }
-  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
-}
-
-// JPEG: 0xFFD8FF magic, then scan segment markers for an SOF0/SOF1/SOF2
-// frame header carrying the dimensions (height/width, 2 bytes each,
-// big-endian, after the 1-byte precision).
-function jpegDimensions(buf) {
-  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) return null;
-  let offset = 2;
-  while (offset + 9 <= buf.length) {
-    if (buf[offset] !== 0xff) return null;
-    const marker = buf[offset + 1];
-    if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd9)) {
-      offset += 2;
-      continue;
-    }
-    const length = buf.readUInt16BE(offset + 2);
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      if (offset + 9 > buf.length) return null;
-      return { height: buf.readUInt16BE(offset + 5), width: buf.readUInt16BE(offset + 7) };
-    }
-    offset += 2 + length;
-  }
+// Identify an image by its leading bytes; null for anything else.
+function sniffMime(buf) {
+  const head = buf.toString("latin1", 0, 12);
+  if (head.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (head.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (/^RIFF[^]{4}WEBP/.test(head)) return "image/webp";
   return null;
 }
 
-// WebP: RIFF container ("RIFF" at 0, "WEBP" at 8); the chunk fourcc at 12
-// selects the bitstream: "VP8 " lossy (14-bit LE dimensions after the 6-byte
-// start code), "VP8L" lossless (14-bit width-1/height-1 packed in 4 bytes at
-// 21), "VP8X" extended (24-bit LE width-1/height-1 at 24/27). Anything else
-// is not a decodable WebP here.
-function webpDimensions(buf) {
-  if (
-    buf.length < 12 ||
-    buf.subarray(0, 4).toString("ascii") !== "RIFF" ||
-    buf.subarray(8, 12).toString("ascii") !== "WEBP"
-  ) {
-    return null;
+// Read each image file and return {name -> {mime, base64}} for the request.
+// Clef checks bytes, pixels and content; the count is checked here, before any
+// read, because Clef accepts more images than it reads reliably.
+export function loadImagesFromPaths(images, maxImages) {
+  const entries = Object.entries(images ?? {});
+  if (entries.length > maxImages) {
+    throw new Error(
+      `images map accepts at most ${maxImages} images per request; got ${entries.length}`,
+    );
   }
-  const fourcc = buf.subarray(12, 16).toString("ascii");
-  if (fourcc === "VP8 ") {
-    if (buf.length < 30 || buf[23] !== 0x9d || buf[24] !== 0x01 || buf[25] !== 0x2a) return null;
-    return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
-  }
-  if (fourcc === "VP8L" && buf.length >= 25) {
-    const bits = buf.readUInt32LE(21);
-    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
-  }
-  if (fourcc === "VP8X" && buf.length >= 30) {
-    return { width: buf.readUIntLE(24, 3) + 1, height: buf.readUIntLE(27, 3) + 1 };
-  }
-  return null;
-}
-
-// Read each image file path, enforce the Cloudflare-documented limits (4 MiB
-// and 16 megapixels per image, plus the per-model total/count caps from
-// `limits`, defaulting to clef/clef-flash: 8 MiB total, max 4 images), and
-// return {name -> {mime, base64}} for the request.
-export function loadImagesFromPaths(images, limits = DEFAULT_IMAGE_LIMITS) {
-  const totalMiB = Math.round(limits.maxTotalDecodedBytes / (1024 * 1024));
-  const imageNames = images && typeof images === "object" ? Object.keys(images) : [];
-  for (const name of imageNames) {
-    if (name.replace(/[^A-Za-z0-9_-]/g, "_") !== name) {
+  const out = {};
+  for (const [name, path] of entries) {
+    if (/[^A-Za-z0-9_-]/.test(name)) {
       throw new Error(
         `images map key "${name}" contains characters outside [A-Za-z0-9_-]; rename the asset key`,
       );
     }
-    if (typeof images[name] !== "string" || images[name] === "") {
-      throw new Error(`images map entry "${name}" must be a local file path string`);
-    }
-  }
-  // Stat every file before reading any: the total cap fires first (so a
-  // large set is rejected without reading anything), then the count cap,
-  // then any stat failure recorded along the way.
-  let totalBytes = 0;
-  let statError = null;
-  for (const name of imageNames) {
-    let stats;
-    try {
-      stats = statSync(images[name]);
-      if (!stats.isFile()) throw new Error("not a regular file");
-    } catch {
-      statError ??= new Error(`images map entry "${name}": file not readable at the given path`);
-      continue;
-    }
-    if (stats.size > IMAGE_MAX_BYTES) {
-      throw new Error(
-        `images map entry "${name}" exceeds the 4 MiB per-image limit (${stats.size} bytes)`,
-      );
-    }
-    totalBytes += stats.size;
-  }
-  if (totalBytes > limits.maxTotalDecodedBytes) {
-    throw new Error(
-      `images exceed the ${totalMiB} MiB total limit (${totalBytes} bytes across ${imageNames.length} images); use smaller images`,
-    );
-  }
-  if (imageNames.length > limits.maxImages) {
-    throw new Error(
-      `images map accepts at most ${limits.maxImages} images per request; got ${imageNames.length}`,
-    );
-  }
-  if (statError !== null) throw statError;
-  const MIME_BY_MAGIC = [
-    [0x89, "image/png", pngDimensions],
-    [0xff, "image/jpeg", jpegDimensions],
-    [0x52, "image/webp", webpDimensions],
-  ];
-  const out = {};
-  for (const name of imageNames) {
     let buf;
     try {
-      buf = readFileSync(images[name]);
+      if (!statSync(path).isFile()) throw new Error("not a regular file");
+      buf = readFileSync(path);
     } catch {
       throw new Error(`images map entry "${name}": file not readable at the given path`);
     }
-    const entry = MIME_BY_MAGIC.find(([magic]) => buf[0] === magic);
-    const dims = entry ? entry[2](buf) : null;
-    if (!dims) {
-      throw new Error(`images map entry "${name}" is not a PNG, JPEG, or WebP file`);
-    }
-    if (dims.width * dims.height > IMAGE_MAX_PIXELS) {
-      throw new Error(
-        `images map entry "${name}" is ${dims.width}x${dims.height}; images must be at most 16 megapixels`,
-      );
-    }
-    out[name] = { mime: entry[1], base64: buf.toString("base64") };
+    const mime = sniffMime(buf);
+    if (!mime) throw new Error(`images map entry "${name}" is not a PNG, JPEG, or WebP file`);
+    out[name] = { mime, base64: buf.toString("base64") };
   }
   return out;
 }
