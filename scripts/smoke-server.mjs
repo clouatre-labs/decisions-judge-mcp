@@ -45,7 +45,7 @@ try {
   if (/jev/i.test(desc)) fail("description still names a typesafe model");
   const props = judge.inputSchema?.properties ?? {};
   const modelDesc = String(props.model?.description ?? "");
-  if (!modelDesc.includes("clef-flash") || !modelDesc.includes("default clef-2")) {
+  if (!modelDesc.includes("clef-2") || !modelDesc.includes("JUDGE_MODEL")) {
     fail("model field description does not state the clef model contract");
   }
   if (!String(props.state?.description ?? "").includes("JSON object, array, or JSON string")) {
@@ -57,8 +57,8 @@ try {
     fail("questions field description lacks the question spec shape example");
   }
   const imgDesc = String(props.images?.description ?? "");
-  if (!imgDesc.includes("positions") || !imgDesc.includes("<name>")) {
-    fail("images field description lacks the reference and position rules");
+  if (!imgDesc.includes("one image per request") || !imgDesc.includes("<name>")) {
+    fail("images field description lacks the reference rule or the one-image advice");
   }
   if ((qDesc + imgDesc).includes("cannot reference images")) {
     fail("field descriptions still exclude score questions from images");
@@ -158,6 +158,33 @@ try {
     arguments: { state: {}, questions: ["not-a-map"] },
   });
   if (!bad.result?.isError) fail("invalid input did not produce a tool error");
+
+  // Edge case: with model omitted, the image count limit follows JUDGE_MODEL
+  // and is checked before any file is read (the paths do not exist).
+  const flashServer = await startServer({
+    env: { ...process.env, ...CLEF_ENV, JUDGE_MODEL: "clef-flash" },
+    captureStderr: true,
+  });
+  await flashServer.request("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "smoke-server", version: "0.0.0" },
+  });
+  flashServer.notify("notifications/initialized");
+  const five = ["a", "b", "c", "d", "e"];
+  const overCount = await flashServer.request("tools/call", {
+    name: "judge",
+    arguments: {
+      state: {},
+      questions: { q: { type: "noul", instructions: five.map((n) => `<${n}>`).join(" ") } },
+      images: Object.fromEntries(five.map((n) => [n, `/none/${n}`])),
+    },
+  });
+  await flashServer.close();
+  const overCountText = String(overCount.result?.content?.[0]?.text);
+  if (!overCountText.includes("at most 4 images")) {
+    fail(`JUDGE_MODEL count limit: expected 4-image rejection, got ${overCountText.slice(0, 200)}`);
+  }
 
   // Assert: the "decisions-judge-mcp/schema" subpath exports the shared
   // question specs and keeps their caller-visible fix hints.

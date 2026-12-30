@@ -6,13 +6,9 @@
 // supplied. The response is unwrapped from result.{answers, model, usage}.
 // Only 429 and transport errors are retried; auth (401/403) and other 4xx
 // fail fast. Retry-After on 429 is honored (seconds or HTTP-date, clamped)
-// with linear backoff as the fallback. The serialized request body is passed
-// through without a size cap: Cloudflare does not enforce the documented
-// 13 MiB limit live (verified 2026-12: a 21.8 MB body was accepted), and
-// clef-2's documented 16 MiB decoded-image total could not be sent under the
-// local cap. Image limits remain enforced per-image and per-model
-// (loadImagesFromPaths). Any surfaced error string is scrubbed of the token
-// and account id values before reaching the caller.
+// with linear backoff as the fallback. Request and image sizes are left to
+// Clef, whose error message reaches the caller. Any surfaced error string is
+// scrubbed of the token and account id values first.
 
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -24,36 +20,15 @@ const RETRY_AFTER_MAX_MS = 10_000;
 export const DEFAULT_TIMEOUT_MS = 60_000;
 export const DEFAULT_MODEL = "@cf/cloudflare/clef-2";
 
-// Resolve a model override; throws before any request for anything else.
-export function resolveModel(model) {
-  if (model === "clef" || model === "@cf/cloudflare/clef") {
-    return { route: "@cf/cloudflare/clef", selector: "clef" };
+// Resolve a model override. The name becomes a URL path segment, so only
+// clef[a-z0-9-]* passes; Cloudflare knows which of those exist. maxImages is
+// this server's accuracy limit: Clef accepts more images than it reads reliably.
+export function resolveModel(model = DEFAULT_MODEL) {
+  const selector = /^(?:@cf\/cloudflare\/)?(clef[a-z0-9-]*)$/.exec(model)?.[1];
+  if (!selector) {
+    throw new Error(`model must be a Clef model name such as "clef-2" (got "${model}")`);
   }
-  if (model === undefined || model === "clef-2" || model === "@cf/cloudflare/clef-2") {
-    return { route: DEFAULT_MODEL, selector: "clef-2" };
-  }
-  if (model === "clef-flash" || model === "@cf/cloudflare/clef-flash") {
-    return { route: "@cf/cloudflare/clef-flash", selector: "clef-flash" };
-  }
-  throw new Error(`cloudflare provider model must be "clef", "clef-2" or "clef-flash" (got "${model}")`);
-}
-
-// Per-model image limits: Cloudflare documents 4 images / 8 MiB total decoded
-// for clef and clef-flash; clef-2 accepts 32 images (12 recommended when each
-// image gets its own answer) and 16 MiB total decoded, so the recommended 12
-// is the cap. Per-image limits (4 MiB / 16 megapixels) are shared by all
-// models and stay in core.mjs.
-export const IMAGE_LIMITS = {
-  clef: { maxImages: 4, maxTotalDecodedBytes: 8 * 1024 * 1024 },
-  "clef-flash": { maxImages: 4, maxTotalDecodedBytes: 8 * 1024 * 1024 },
-  "clef-2": { maxImages: 12, maxTotalDecodedBytes: 16 * 1024 * 1024 },
-};
-
-// Model override wins, else JUDGE_MODEL, else clef-2; unknown values are
-// rejected (same error text as resolveModel) before any image check.
-export function imageLimitsFor(model) {
-  const { selector } = resolveModel(model ?? process.env.JUDGE_MODEL);
-  return IMAGE_LIMITS[selector];
+  return { route: `@cf/cloudflare/${selector}`, selector, maxImages: selector === "clef-2" ? 12 : 4 };
 }
 
 // Replace any occurrence of the token or account id values in an error
@@ -231,7 +206,9 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
         const quotaMessage = cfQuotaMessage(parsed, redact);
         if (quotaMessage !== null) throw quotaError(quotaMessage, res.status);
       }
-      const err = new Error(cfErrorEnvelopeMessage(parsed, redact) ?? "cloudflare request failed");
+      let message = cfErrorEnvelopeMessage(parsed, redact) ?? "cloudflare request failed";
+      if (parsed?.errors?.[0]?.code === 7000) message += `: model "${selector}"`; // unknown model
+      const err = new Error(message);
       err.status = res.status;
       throw err;
     }
