@@ -483,6 +483,60 @@ async function runOfflineClefTests() {
       ok(`clef timeout_ms caps whole request (aborted after ${elapsed}ms)`);
     }
 
+    // Edge case: a timeout that fires while the body is being read surfaces as
+    // the TimeoutError, with no HTTP status and no retry.
+    for (const status of [200, 429]) {
+      let calls = 0;
+      globalThis.fetch = async (_url, init) => {
+        calls++;
+        return {
+          ...fakeResponse({ status }),
+          json: () =>
+            new Promise((_resolve, reject) => {
+              const keepAlive = setTimeout(() => {}, 10_000);
+              init.signal.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(keepAlive);
+                  reject(init.signal.reason);
+                },
+                { once: true },
+              );
+            }),
+        };
+      };
+      let caught;
+      try {
+        await clefJudge({ ...judgeArgs, timeout_ms: 50 });
+      } catch (e) {
+        caught = e;
+      }
+      if (caught?.name !== "TimeoutError" || caught.status !== undefined || calls !== 1) {
+        fail(`clef ${status} body timeout: expected single-call TimeoutError, got ${String(caught)} status=${caught?.status} calls=${calls}`);
+      }
+      ok(`clef timeout while reading a ${status} body`);
+    }
+
+    // Edge case: a non-JSON 200 body still reports the unexpected envelope.
+    {
+      globalThis.fetch = async () => ({
+        ...fakeResponse({ status: 200 }),
+        json: async () => {
+          throw new SyntaxError("Unexpected token");
+        },
+      });
+      let caught;
+      try {
+        await clefJudge({ ...judgeArgs });
+      } catch (e) {
+        caught = e;
+      }
+      if (caught?.status !== 200 || !/unexpected response envelope/.test(caught.message)) {
+        fail(`clef non-JSON body: expected envelope rejection with status 200, got ${String(caught)} status=${caught?.status}`);
+      }
+      ok("clef non-JSON 200 body rejected");
+    }
+
     // Edge case: secret redaction on server error envelopes.
     {
       globalThis.fetch = async () =>
