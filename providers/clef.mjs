@@ -176,7 +176,7 @@ export async function clefJudge({ state, questions, images, model, timeout_ms, s
   for (let attempt = 0; attempt <= RETRY_LIMIT; attempt++) {
     if (attempt > 0) {
       await sleep(lastWaitMs, undefined, { signal: sig }).catch(() => {
-        throw new Error("request aborted");
+        throw sig.reason;
       });
     }
     let res;
